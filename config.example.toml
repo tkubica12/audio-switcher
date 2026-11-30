@@ -1,0 +1,97 @@
+# audio-switcher: example configuration.
+#
+# The app creates %APPDATA%\audio-switcher\config.toml the first time it starts and rewrites it
+# whenever you change something in Settings (comments you add by hand are not kept).
+# To start from this template, copy it there, or try it without touching your own settings:
+#
+#     audio-switcher.exe --config config.example.toml
+#
+# `audio-switcher.exe --list` prints the id and the name of every audio device.
+# All names and ids below are made up.
+
+version = 1
+
+[general]
+# The Windows roles that are switched together when you pick a device. Leave out a role to keep
+# it as it is. Possible values: "console" (apps and system sounds), "multimedia" (music and
+# video) and "communications" (calls). An empty list means all three.
+roles = ["console", "multimedia", "communications"]
+
+# Also offer devices that Windows reports as "not present" in the Settings window.
+show_not_present = false
+
+# Windows 11 hides new tray icons in the overflow menu; this asks it to show both of them next
+# to the clock. Applied when the app starts.
+promote_tray_icons = true
+
+# Hide the flyout right after a device was picked in it.
+close_on_switch = true
+
+# Outputs and inputs, in the order they are shown in the flyout and in the tray menu.
+# Only the devices listed here are offered. A device is matched by `id` first and by `name`
+# second, so one that comes back under a new id (some USB devices do) is still found.
+# A device that is not connected stays in the list, greyed out.
+#
+#   alias  optional  What to show instead of the Windows name.
+#   icon   optional  laptop, speaker, headphones, headset, earbuds, microphone, webcam,
+#                    monitor, usb, bluetooth, car, home, projector or devices.
+#                    Left out: chosen from the name.
+#   color  optional  blue, orange, teal, purple, pink, green, amber, slate or "#RRGGBB".
+#                    Left out: chosen from the name. Use different colours for devices
+#                    that share a glyph so that they can be told apart in the tray.
+
+[[output]]
+id = "{0.0.0.00000000}.{00000000-0000-0000-0000-000000000001}"
+name = "Speakers (Example High Definition Audio)"
+alias = "Laptop"
+icon = "laptop"
+color = "blue"
+
+[[output]]
+id = "{0.0.0.00000000}.{00000000-0000-0000-0000-000000000002}"
+name = "Speakers (Example Network Speaker)"
+alias = "Living room"
+icon = "speaker"
+color = "purple"
+
+[[output]]
+id = "{0.0.0.00000000}.{00000000-0000-0000-0000-000000000003}"
+name = "Headphones (Example Buds)"
+alias = "Buds"
+icon = "earbuds"
+color = "orange"
+
+[[output]]
+id = "{0.0.0.00000000}.{00000000-0000-0000-0000-000000000004}"
+name = "Headphones (Example Over-ear)"
+alias = "Over-ear"
+icon = "headphones"
+color = "teal"
+
+[[input]]
+id = "{0.0.1.00000000}.{00000000-0000-0000-0000-000000000011}"
+name = "Headset (Example Buds)"
+alias = "Buds"
+icon = "earbuds"
+color = "orange"
+
+[[input]]
+id = "{0.0.1.00000000}.{00000000-0000-0000-0000-000000000012}"
+name = "Headset (Example Over-ear)"
+alias = "Over-ear"
+icon = "headset"
+color = "teal"
+
+[[input]]
+id = "{0.0.1.00000000}.{00000000-0000-0000-0000-000000000013}"
+name = "Microphone (Example Webcam)"
+alias = "Webcam"
+icon = "webcam"
+color = "green"
+
+[[input]]
+id = "{0.0.1.00000000}.{00000000-0000-0000-0000-000000000014}"
+name = "Microphone Array (Example High Definition Audio)"
+alias = "Laptop"
+icon = "laptop"
+color = "blue"

@@ -1,0 +1,62 @@
+[package]
+name = "audio-switcher"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Glanceable Windows tray switcher for the default audio output and input device and their volume"
+license = "MIT"
+repository = "https://github.com/tkubica12/audio-switcher"
+homepage = "https://github.com/tkubica12/audio-switcher"
+readme = "README.md"
+keywords = ["windows", "audio", "tray", "wasapi"]
+categories = ["os::windows-apis", "multimedia::audio"]
+build = "build.rs"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+windows-core = "0.62"
+windows-numerics = "0.3"
+windows-registry = "0.6"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+embed-resource = "3"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

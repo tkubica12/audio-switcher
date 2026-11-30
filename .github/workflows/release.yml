@@ -1,0 +1,179 @@
+name: Release
+
+# Push a tag such as v0.1.0 to build and publish a GitHub Release.
+# Run the workflow by hand (workflow_dispatch) for a dry run: it builds and packages
+# everything and uploads the files as a workflow artifact, but publishes nothing.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Read the crate version
+        id: crate
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json).packages[0].version
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Cargo.toml version: $version"
+
+      - name: Check the tag
+        if: github.ref_type == 'tag'
+        env:
+          CRATE_VERSION: ${{ steps.crate.outputs.version }}
+        run: |
+          $expected = "v$env:CRATE_VERSION"
+          if ($env:GITHUB_REF_NAME -ne $expected) {
+            throw "Tag $env:GITHUB_REF_NAME does not match the version in Cargo.toml ($env:CRATE_VERSION). Expected $expected."
+          }
+          git merge-base --is-ancestor $env:GITHUB_SHA origin/main
+          if ($LASTEXITCODE -ne 0) { throw "Commit $env:GITHUB_SHA is not on the main branch." }
+          Write-Host "Tag $env:GITHUB_REF_NAME matches Cargo.toml and is on main."
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build the release exe
+        run: cargo build --release --locked
+
+      - name: Package
+        id: package
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item 'target\release\audio-switcher.exe' 'dist\audio-switcher.exe'
+          $hash = (Get-FileHash 'dist\audio-switcher.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  audio-switcher.exe" | Set-Content -Path 'dist\audio-switcher.exe.sha256' -Encoding ascii
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
+          Get-ChildItem dist | Format-Table Name, Length
+          Write-Host "SHA-256: $hash"
+
+      - name: Smoke test
+        env:
+          CRATE_VERSION: ${{ steps.crate.outputs.version }}
+        run: |
+          $exe = (Resolve-Path 'dist\audio-switcher.exe').Path
+          $out = Join-Path $env:RUNNER_TEMP 'version.txt'
+          $p = Start-Process $exe -ArgumentList '--version' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $out
+          $text = (Get-Content $out -Raw).Trim()
+          Write-Host "exit code $($p.ExitCode), output: $text"
+          if ($p.ExitCode -ne 0) { throw "--version failed with exit code $($p.ExitCode)" }
+          if ($text -ne "audio-switcher $env:CRATE_VERSION") { throw "Expected 'audio-switcher $env:CRATE_VERSION'." }
+          $info = (Get-Item $exe).VersionInfo
+          Write-Host "File version resource: $($info.ProductVersion)"
+          if ($info.ProductVersion -ne $env:CRATE_VERSION) { throw "The version resource says $($info.ProductVersion)." }
+
+      - name: Write the release notes
+        env:
+          CRATE_VERSION: ${{ steps.crate.outputs.version }}
+          SHA256: ${{ steps.package.outputs.sha256 }}
+        run: |
+          $version = $env:CRATE_VERSION
+          $lines = @()
+          if (Test-Path CHANGELOG.md) { $lines = @(Get-Content CHANGELOG.md) }
+          $heading = '^##\s+\[?v?' + [regex]::Escape($version) + '\]?(\s|$)'
+          $section = @()
+          $inside = $false
+          foreach ($line in $lines) {
+            if ($inside) {
+              if ($line -match '^##\s') { break }
+              $section += $line
+            } elseif ($line -match $heading) {
+              $inside = $true
+            }
+          }
+          $body = ($section -join "`n").Trim()
+          if (-not $body) { $body = "audio-switcher $version" }
+
+          $notes = @(
+            $body
+            ''
+            '### Install or update'
+            ''
+            'Windows 11 on x64, no administrator rights needed. In PowerShell:'
+            ''
+            '```powershell'
+            'irm https://raw.githubusercontent.com/tkubica12/audio-switcher/main/install.ps1 | iex'
+            '```'
+            ''
+            'Or download `audio-switcher.exe` and run it; it is a single self-contained file.'
+            ''
+            ('SHA-256 of `audio-switcher.exe`: `' + $env:SHA256 + '`')
+          )
+          $path = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          $notes -join "`n" | Set-Content -Path $path -Encoding utf8
+          Get-Content $path
+
+      - name: Upload the files (dry run)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: audio-switcher-release-files
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          $files = @('dist\audio-switcher.exe', 'dist\audio-switcher.exe.sha256')
+          $title = "audio-switcher $tag"
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag exists; replacing its files."
+            gh release upload $tag @files --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed.' }
+            gh release edit $tag --title $title --notes-file $notes
+            if ($LASTEXITCODE -ne 0) { throw 'gh release edit failed.' }
+          } else {
+            $flags = @()
+            if ($tag -match '-') { $flags += '--prerelease' }
+            gh release create $tag @files --verify-tag --title $title --notes-file $notes @flags
+            if ($LASTEXITCODE -ne 0) { throw 'gh release create failed.' }
+          }
+
+      - name: Verify the published files
+        if: github.ref_type == 'tag'
+        env:
+          SHA256: ${{ steps.package.outputs.sha256 }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $dir = Join-Path $env:RUNNER_TEMP 'published'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          gh release download $tag --pattern 'audio-switcher.exe*' --dir $dir --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'gh release download failed.' }
+          $hash = (Get-FileHash (Join-Path $dir 'audio-switcher.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+          $listed = ((Get-Content (Join-Path $dir 'audio-switcher.exe.sha256') -Raw).Trim() -split '\s+')[0]
+          Write-Host "downloaded $hash, listed $listed, built $env:SHA256"
+          if ($hash -ne $listed -or $hash -ne $env:SHA256) { throw 'The published files do not match the build.' }
+          $url = gh release view $tag --json url --jq '.url'
+          "Published $url (SHA-256 $hash)" | Write-Host
+          "### audio-switcher $tag`n`n$url`n`nSHA-256: ``$hash``" >> $env:GITHUB_STEP_SUMMARY
