@@ -83,7 +83,7 @@ param(
             Where-Object { $_.SessionId -eq $session -and (-not $OnlyPath -or (Test-SamePath $_.Path $OnlyPath)) })
     }
 
-    # Asks the running copy to exit with "--quit" (this removes its tray icons cleanly) and
+    # Asks the running copy to exit with "--quit" (this removes its tray icon cleanly) and
     # ends the process only when that does not work.
     function Stop-RunningApp([string]$Quitter, [string]$OnlyPath) {
         if (@(Get-RunningApp $OnlyPath).Count -eq 0) { return }
@@ -294,8 +294,8 @@ param(
             Start-Sleep -Milliseconds 1500
             if (@(Get-RunningApp).Count -gt 0) {
                 Write-Host ''
-                Write-Host 'audio-switcher is running. Click a tray icon next to the clock to switch devices.'
-                Write-Host 'No icons? Open the hidden-icons arrow and drag them out, or start "audio-switcher" from the Start menu.'
+                Write-Host 'audio-switcher is running. Click the tray icon next to the clock (top half = input, bottom half = output) to switch devices.'
+                Write-Host 'No icon? Open the hidden-icons arrow and drag it out, or start "audio-switcher" from the Start menu.'
             }
             else {
                 Write-Warning 'audio-switcher did not start. Run it from the Start menu, or with --log to write %LOCALAPPDATA%\audio-switcher\log.txt.'
