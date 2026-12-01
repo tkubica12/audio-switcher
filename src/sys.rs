@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, FindWindowW, LoadCursorW, LoadIconW, PostMessageW, RegisterClassExW,
     ASFW_ANY, HICON, IDC_ARROW, SW_SHOWNORMAL, WM_CLOSE, WNDCLASSEXW, WNDCLASS_STYLES, WNDPROC,
 };
-use windows_registry::{Type, CURRENT_USER};
+use windows_registry::{Key, Type, CURRENT_USER};
 
 /// UTF-16, NUL terminated.
 pub fn wide(s: &str) -> Vec<u16> {
@@ -46,10 +46,6 @@ pub fn pcwstr(buf: &[u16]) -> PCWSTR {
 
 pub fn loword(v: usize) -> u32 {
     (v & 0xFFFF) as u32
-}
-
-pub fn hiword(v: usize) -> u32 {
-    ((v >> 16) & 0xFFFF) as u32
 }
 
 pub fn get_x(lparam: isize) -> i32 {
@@ -276,7 +272,16 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
 
 const NOTIFY_ICON_SETTINGS: &str = r"Control Panel\NotifyIconSettings";
 
-/// Windows 11 hides new tray icons in the overflow flyout. Marks our icons as promoted
+/// The UID of the second tray icon, for the input, that versions before 0.2 added.
+const LEGACY_INPUT_ICON_UID: u32 = 2;
+
+fn same_file(a: &str, b: &Path) -> bool {
+    Path::new(a)
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
+/// Windows 11 hides new tray icons in the overflow flyout. Marks our icon as promoted
 /// (shown on the taskbar) unless the user already made a choice. Returns how many
 /// entries of `exe` exist and how many were changed.
 pub fn promote_tray_icons(exe: &Path) -> (usize, usize) {
@@ -294,10 +299,7 @@ pub fn promote_tray_icons(exe: &Path) -> (usize, usize) {
         let Ok(path) = key.get_string("ExecutablePath") else {
             continue;
         };
-        if !Path::new(&path)
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&exe.to_string_lossy())
-        {
+        if !same_file(&path, exe) {
             continue;
         }
         found += 1;
@@ -306,6 +308,35 @@ pub fn promote_tray_icons(exe: &Path) -> (usize, usize) {
         }
     }
     (found, changed)
+}
+
+/// Deletes the shell's record of the second icon that older versions of `exe` showed, which
+/// Windows would otherwise go on listing in its taskbar settings. Returns how many were removed.
+pub fn remove_legacy_tray_entries(exe: &Path) -> usize {
+    CURRENT_USER
+        .create(NOTIFY_ICON_SETTINGS)
+        .map(|root| remove_legacy_entries(&root, exe))
+        .unwrap_or(0)
+}
+
+fn remove_legacy_entries(root: &Key, exe: &Path) -> usize {
+    let Ok(names) = root.keys() else { return 0 };
+    let mut removed = 0;
+    for name in names.collect::<Vec<_>>() {
+        let legacy = root.open(&name).is_ok_and(|key| {
+            let path = key.get_string("ExecutablePath").unwrap_or_default();
+            is_legacy_input_icon(&path, key.get_u32("UID").ok(), exe)
+        });
+        if legacy && root.remove_tree(&name).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// True for the record of the old input icon of `exe`: the same program and UID 2.
+fn is_legacy_input_icon(entry_exe: &str, uid: Option<u32>, exe: &Path) -> bool {
+    uid == Some(LEGACY_INPUT_ICON_UID) && same_file(entry_exe, exe)
 }
 
 fn uxtheme_ordinal(ordinal: usize) -> Option<unsafe extern "system" fn() -> isize> {
@@ -340,4 +371,47 @@ pub fn set_dark_titlebar(hwnd: HWND, dark: bool) {
             std::mem::size_of::<i32>() as u32,
         )
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXE: &str = r"C:\Users\me\AppData\Local\Programs\audio-switcher\audio-switcher.exe";
+
+    #[test]
+    fn only_the_old_second_icon_of_this_exe_is_legacy() {
+        let exe = Path::new(EXE);
+        assert!(is_legacy_input_icon(EXE, Some(2), exe));
+        assert!(is_legacy_input_icon(&EXE.to_uppercase(), Some(2), exe));
+        assert!(!is_legacy_input_icon(EXE, Some(1), exe), "the icon in use");
+        assert!(!is_legacy_input_icon(EXE, None, exe));
+        assert!(!is_legacy_input_icon(
+            r"C:\Other\audio-switcher.exe",
+            Some(2),
+            exe
+        ));
+    }
+
+    #[test]
+    fn leftover_records_are_deleted_and_nothing_else() {
+        let path = format!(r"Software\audio-switcher-test-{}", std::process::id());
+        let root = CURRENT_USER.create(&path).unwrap();
+        let entry = |name: &str, exe: &str, uid: u32| {
+            let key = root.create(name).unwrap();
+            key.set_string("ExecutablePath", exe).unwrap();
+            key.set_u32("UID", uid).unwrap();
+        };
+        entry("old", EXE, 2);
+        entry("current", EXE, 1);
+        entry("other", r"C:\Other\audio-switcher.exe", 2);
+
+        let removed = remove_legacy_entries(&root, Path::new(EXE));
+        let mut left: Vec<String> = root.keys().unwrap().collect();
+        left.sort();
+        let _ = CURRENT_USER.remove_tree(&path);
+
+        assert_eq!(removed, 1);
+        assert_eq!(left, ["current", "other"]);
+    }
 }

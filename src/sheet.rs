@@ -1,50 +1,69 @@
-//! Developer tool: `--icon-sheet <file.bmp>` renders a contact sheet of the tray indicators
-//! at the sizes Windows uses, on light and dark taskbar colours.
+//! Developer tool: `--icon-sheet <file.bmp>` renders a contact sheet of the tray indicator at
+//! the sizes Windows uses, on light and dark taskbar colours, plus every drawable character
+//! and the different ways of drawing the letters side by side.
 
 use std::path::Path;
 
 use windows::Win32::UI::WindowsAndMessaging::{DrawIconEx, DI_NORMAL};
 
-use crate::audio::Flow;
 use crate::gfx::{Bitmap, Shot};
-use crate::icons::{icon_by_key, PALETTE};
-use crate::trayicon::{destroy, render, IconSpec, IconState};
+use crate::icons::{Rgb, PALETTE};
+use crate::trayicon::{destroy, render_with, HalfSpec, IconSpec, IconState, TextKind};
 
-fn spec(flow: Flow, key: &str, color: usize, level: f32, state: IconState) -> IconSpec {
-    IconSpec {
-        flow,
-        glyph: icon_by_key(key).map(|i| i.glyph).unwrap_or('\u{E7F5}'),
-        color: PALETTE[color % PALETTE.len()].1,
-        level,
-        state,
-    }
+fn color(i: usize) -> Rgb {
+    PALETTE[i % PALETTE.len()].1
 }
 
-fn samples() -> Vec<IconSpec> {
+fn half(code: &str, color_index: usize, level: f32, state: IconState) -> HalfSpec {
+    HalfSpec::new(code, color(color_index), level, state)
+}
+
+fn icon(input: HalfSpec, output: HalfSpec) -> IconSpec {
+    IconSpec { input, output }
+}
+
+/// Typical indicators: every state, every level range, light and dark ink.
+pub fn samples() -> Vec<IconSpec> {
     use IconState::*;
-    let o = Flow::Render;
-    let i = Flow::Capture;
+    let none = HalfSpec::no_device;
     vec![
-        spec(o, "laptop", 0, 1.0, Normal),
-        spec(o, "speaker", 3, 0.62, Normal),
-        spec(o, "earbuds", 1, 0.30, Normal),
-        spec(o, "headphones", 2, 0.08, Normal),
-        spec(o, "monitor", 5, 0.5, Muted),
-        spec(o, "speaker", 0, 0.0, NoDevice),
-        spec(i, "earbuds", 1, 1.0, Normal),
-        spec(i, "headset", 2, 0.70, Normal),
-        spec(i, "webcam", 5, 0.40, Normal),
-        spec(i, "microphone", 0, 0.20, Normal),
-        spec(i, "laptop", 4, 0.5, Muted),
-        spec(i, "microphone", 0, 0.0, NoDevice),
+        icon(half("NB", 0, 0.78, Normal), half("NB", 0, 0.32, Normal)),
+        icon(half("UG", 1, 1.0, Normal), half("ST", 2, 0.49, Normal)),
+        icon(half("SC", 3, 0.07, Normal), half("SC", 3, 0.39, Normal)),
+        icon(half("1M", 4, 0.5, Normal), half("1M", 4, 0.0, Normal)),
+        icon(half("PH", 5, 0.3, Normal), half("PH", 5, 0.62, Normal)),
+        icon(half("MI", 6, 0.8, Normal), half("SP", 7, 1.0, Normal)),
+        icon(half("NB", 0, 0.5, Muted), half("ST", 2, 0.49, Normal)),
+        icon(half("UG", 1, 1.0, Normal), half("NB", 0, 0.32, Muted)),
+        icon(none(), half("ST", 2, 0.49, Normal)),
+        icon(half("UG", 1, 0.5, Normal), none()),
+        icon(none(), none()),
     ]
+}
+
+/// Every drawable character, two per chip, four per icon.
+fn alphabet() -> Vec<IconSpec> {
+    let chars: Vec<char> = ('A'..='Z').chain('0'..='9').chain(['-']).collect();
+    let codes: Vec<String> = chars.chunks(2).map(|c| c.iter().collect()).collect();
+    codes
+        .chunks(2)
+        .enumerate()
+        .map(|(i, pair)| {
+            let top = half(&pair[0], 2 * i, 0.6, IconState::Normal);
+            let bottom = match pair.get(1) {
+                Some(code) => half(code, 2 * i + 1, 0.6, IconState::Normal),
+                None => HalfSpec::no_device(),
+            };
+            icon(top, bottom)
+        })
+        .collect()
 }
 
 const LIGHT_TASKBAR: u32 = 0x00F3F3F3;
 const DARK_TASKBAR: u32 = 0x001F1F1F;
 
-fn draw(bitmap: &Bitmap, spec: &IconSpec, size: u32, x: u32, y: u32) {
-    if let Some(icon) = render(spec, size) {
+fn draw(bitmap: &Bitmap, spec: &IconSpec, size: u32, text: Option<TextKind>, x: u32, y: u32) {
+    if let Some(icon) = render_with(spec, size, text) {
         unsafe {
             let _ = DrawIconEx(
                 bitmap.dc(),
@@ -62,44 +81,107 @@ fn draw(bitmap: &Bitmap, spec: &IconSpec, size: u32, x: u32, y: u32) {
     }
 }
 
-pub fn write(path: &str) -> Result<(), String> {
-    let sizes = [16u32, 20, 24, 32];
-    let specs = samples();
-    let pad = 8u32;
-    let cell = 32 + pad;
-    let cols = specs.len() as u32;
-    let rows = sizes.len() as u32 * 2;
-    let (w, h) = (cols * cell + pad, rows * cell + pad);
+struct Row<'a> {
+    background: u32,
+    size: u32,
+    text: Option<TextKind>,
+    specs: &'a [IconSpec],
+}
 
+pub fn write(path: &str) -> Result<(), String> {
+    let samples = samples();
+    let alphabet = alphabet();
+    let mut rows = Vec::new();
+    for background in [LIGHT_TASKBAR, DARK_TASKBAR] {
+        let mut add = |size, text, specs| {
+            rows.push(Row {
+                background,
+                size,
+                text,
+                specs,
+            })
+        };
+        for size in [16, 20, 24, 28, 32, 40] {
+            add(size, None, &samples[..]);
+        }
+        for size in [16, 20, 24] {
+            add(size, None, &alphabet[..]);
+        }
+        for (size, text) in [
+            (16, TextKind::Pixel4x5),
+            (16, TextKind::Vector),
+            (20, TextKind::Pixel4x5),
+            (20, TextKind::Pixel5x7),
+            (20, TextKind::Vector),
+            (24, TextKind::Pixel5x7),
+            (24, TextKind::Vector),
+            (28, TextKind::Pixel5x7),
+            (28, TextKind::Vector),
+        ] {
+            add(size, Some(text), &samples[..]);
+        }
+    }
+
+    let pad = 8u32;
+    let cell = 40 + pad;
+    let cols = rows.iter().map(|r| r.specs.len()).max().unwrap_or(0) as u32;
+    let (w, h) = (cols * cell + pad, rows.len() as u32 * cell + pad);
     let mut bitmap = Bitmap::new(w, h).ok_or("cannot create the bitmap")?;
-    for (row, size) in sizes.iter().enumerate() {
-        for (variant, bg) in [LIGHT_TASKBAR, DARK_TASKBAR].into_iter().enumerate() {
-            let y = pad + (row as u32 * 2 + variant as u32) * cell;
-            let top = y.saturating_sub(pad / 2);
-            let bottom = (y + cell - pad / 2).min(h);
-            bitmap.pixels_mut()[(top * w) as usize..(bottom * w) as usize].fill(bg);
-            for (col, s) in specs.iter().enumerate() {
-                draw(&bitmap, s, *size, pad + col as u32 * cell, y);
-            }
+    for (i, row) in rows.iter().enumerate() {
+        let y = pad + i as u32 * cell;
+        let top = if i == 0 { 0 } else { y - pad / 2 };
+        let bottom = if i + 1 == rows.len() {
+            h
+        } else {
+            y + cell - pad / 2
+        };
+        bitmap.pixels_mut()[(top * w) as usize..(bottom * w) as usize].fill(row.background);
+        for (col, spec) in row.specs.iter().enumerate() {
+            draw(
+                &bitmap,
+                spec,
+                row.size,
+                row.text,
+                pad + col as u32 * cell,
+                y,
+            );
         }
     }
     bitmap.shot().write_bmp(Path::new(path))
 }
 
-/// The indicators at documentation size, outputs above inputs, on a taskbar colour.
+/// Nearest-neighbour enlargement, so every pixel of a small icon stays visible.
+fn magnify(shot: &Shot, zoom: u32) -> Shot {
+    let zoom = zoom as usize;
+    let mut pixels = Vec::with_capacity(shot.pixels.len() * zoom * zoom);
+    for row in shot.pixels.chunks_exact(shot.width as usize) {
+        let wide: Vec<u32> = row.iter().flat_map(|&p| [p].repeat(zoom)).collect();
+        for _ in 0..zoom {
+            pixels.extend_from_slice(&wide);
+        }
+    }
+    Shot {
+        width: shot.width * zoom as u32,
+        height: shot.height * zoom as u32,
+        pixels,
+    }
+}
+
+/// Some of the indicators as a 150 % display shows them (24 px), enlarged four times: two kinds of
+/// device, two headsets told apart by their codes, a muted output and a missing input.
 pub fn strip(dark: bool) -> Option<Shot> {
-    const SIZE: u32 = 64;
-    const PAD: u32 = 16;
-    let specs = samples();
-    let per_row = (specs.len() / 2) as u32;
+    const SIZE: u32 = 24;
+    const PAD: u32 = 8;
+    const PICK: [usize; 6] = [0, 1, 2, 3, 7, 8];
+    let all = samples();
+    let specs: Vec<&IconSpec> = PICK.iter().map(|&i| &all[i]).collect();
     let cell = SIZE + PAD;
-    let mut bitmap = Bitmap::new(per_row * cell + PAD, 2 * cell + PAD)?;
+    let mut bitmap = Bitmap::new(specs.len() as u32 * cell + PAD, SIZE + 2 * PAD)?;
     bitmap
         .pixels_mut()
         .fill(if dark { DARK_TASKBAR } else { LIGHT_TASKBAR });
     for (i, s) in specs.iter().enumerate() {
-        let (col, row) = (i as u32 % per_row, i as u32 / per_row);
-        draw(&bitmap, s, SIZE, PAD + col * cell, PAD + row * cell);
+        draw(&bitmap, s, SIZE, None, PAD + i as u32 * cell, PAD);
     }
-    Some(bitmap.shot())
+    Some(magnify(&bitmap.shot(), 4))
 }

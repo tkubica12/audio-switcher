@@ -9,11 +9,13 @@ mod gfx;
 mod icons;
 mod log;
 mod model;
+mod pixfont;
 mod settings;
 mod sheet;
 mod shot;
 mod sys;
 mod theme;
+mod tip;
 mod trayicon;
 mod ui;
 

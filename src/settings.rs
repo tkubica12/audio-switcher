@@ -35,6 +35,7 @@ use crate::icons::{self, ICONS, PALETTE};
 use crate::model::Presence;
 use crate::sys;
 use crate::theme::Theme;
+use crate::trayicon;
 use crate::ui::{self, Touch};
 use rows::Row;
 
@@ -44,6 +45,10 @@ const EM_SETSEL: u32 = 0x00B1;
 const EM_LIMITTEXT: u32 = 0x00C5;
 const EM_SETCUEBANNER: u32 = 0x1501;
 const ES_AUTOHSCROLL: u32 = 0x0080;
+const ES_UPPERCASE: u32 = 0x0008;
+/// Subclass ids of the native edit box, one per field so the window procedure knows what is typed.
+const SUBCLASS_ALIAS: usize = 1;
+const SUBCLASS_CODE: usize = 2;
 const REPO_URL: &str = "https://github.com/tkubica12/audio-switcher";
 
 const CLIENT_W: f32 = 560.0;
@@ -55,8 +60,22 @@ const FOOTER_H: f32 = 52.0;
 const HEADER_H: f32 = 36.0;
 const SEL_H: f32 = 60.0;
 const OTHER_H: f32 = 52.0;
-const PICKER_H: f32 = 140.0;
+const PICKER_H: f32 = 184.0;
+/// Top of the tray-code line inside the picker, below the icon and colour lines.
+const CODE_Y: f32 = 144.0;
 const ICON_COLS: usize = 8;
+
+/// The box that holds a device's tray code; `top` is the top of the picker.
+fn code_box(top: f32) -> Rect {
+    Rect::new(164.0, top + CODE_Y, 96.0, 32.0)
+}
+
+/// What a text edit on a device row changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field {
+    Alias,
+    Code,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -90,13 +109,13 @@ enum Hit {
     Check(usize),
     Chip(usize),
     Edit(usize),
+    Code(usize),
     Up(usize),
     Down(usize),
     PickIcon(usize, usize),
     PickColor(usize, usize),
     ShowNotPresent,
     Role(usize),
-    CloseOnSwitch,
     Autostart,
     Promote,
     OpenConfig,
@@ -130,7 +149,7 @@ struct View {
     hover: Hit,
     pressed: Hit,
     picker: Option<usize>,
-    editing: Option<usize>,
+    editing: Option<(usize, Field)>,
     autostart: bool,
 }
 
@@ -204,7 +223,7 @@ impl Page<'_> {
             t.text2,
         );
         self.text(
-            "Click an icon to restyle a device, the pencil to rename it, the arrows to reorder.",
+            "Click an icon to style a device and set its tray code, the pencil to rename it, the arrows to reorder.",
             Rect::new(24.0, TABS_H + 30.0, 520.0, 18.0),
             ui::FONT_SMALL,
             Align::Left,
@@ -301,7 +320,7 @@ impl Page<'_> {
             let connected = row.presence == Presence::Connected;
             ui::chip(c, chip, flow, row.color, row.icon.glyph, !connected);
 
-            if self.v.editing == Some(ci) {
+            if self.v.editing == Some((ci, Field::Alias)) {
                 let edit_box = Rect::new(108.0, top + 14.0, 316.0, 32.0);
                 let fill = if t.dark {
                     gfx::hex(0x1E1E1E)
@@ -423,6 +442,56 @@ impl Page<'_> {
                 }
             }
         }
+
+        self.tray_code(i, row, top);
+    }
+
+    /// The two letters this device shows on the tray icon, with a preview chip.
+    fn tray_code(&mut self, i: usize, row: &Row, top: f32) {
+        let t = self.t;
+        self.text(
+            "Tray",
+            Rect::new(64.0, top + CODE_Y + 7.0, 44.0, 18.0),
+            ui::FONT_SMALL,
+            Align::Left,
+            t.text2,
+        );
+        let field = code_box(top);
+        let touch = self.add(Hit::Code(i), field, true);
+        let editing = self.v.editing == Some((row.cfg_index.unwrap_or_default(), Field::Code));
+        let Some(c) = self.c else { return };
+
+        let preview = Rect::new(112.0, top + CODE_Y + 2.0, 44.0, 28.0);
+        c.fill_round(preview, 6.0, gfx::rgb(row.color, 1.0));
+        let ink = gfx::rgb(trayicon::ink_for(row.color), 1.0);
+        c.text(&row.code, preview, ui::FONT_SMALL_BOLD, Align::Center, ink);
+
+        if editing {
+            let fill = if t.dark {
+                gfx::hex(0x1E1E1E)
+            } else {
+                gfx::hex(0xFFFFFF)
+            };
+            c.fill_round(field, 6.0, fill);
+            c.stroke_round(field, 6.0, 1.5, t.accent);
+        } else {
+            ui::wash(c, &t, field, 6.0, touch);
+            c.stroke_round(field, 6.0, 1.0, t.stroke);
+            let inside = Rect::new(field.x + 10.0, field.y, field.w - 20.0, field.h);
+            if row.short.is_empty() {
+                c.text("Auto", inside, ui::FONT_BODY, Align::Left, t.text_dim);
+            } else {
+                c.text(&row.short, inside, ui::FONT_BODY, Align::Left, t.text);
+            }
+        }
+        let note = Rect::new(field.right() + 12.0, field.y + 7.0, 268.0, 18.0);
+        c.text(
+            "Two letters or digits on the tray icon",
+            note,
+            ui::FONT_SMALL,
+            Align::Left,
+            t.text_dim,
+        );
     }
 
     fn other_row(&mut self, flow: Flow, i: usize, row: &Row, y: f32) {
@@ -545,13 +614,6 @@ impl Page<'_> {
         self.header("Behavior", y);
         y += HEADER_H;
         y += self.toggle_row(
-            Hit::CloseOnSwitch,
-            y,
-            "Close the flyout after switching",
-            "",
-            g.close_on_switch,
-        );
-        y += self.toggle_row(
             Hit::Autostart,
             y,
             "Start with Windows",
@@ -561,7 +623,7 @@ impl Page<'_> {
         y += self.toggle_row(
             Hit::Promote,
             y,
-            "Keep both tray icons next to the clock",
+            "Keep the tray icon next to the clock",
             "Windows 11 hides new tray icons. Applied when the app starts.",
             g.promote_tray_icons,
         );
@@ -728,6 +790,7 @@ pub fn render(st: &State, tab: Tab, dpi: u32, picker: Option<usize>) -> Option<S
 struct Edit {
     hwnd: HWND,
     index: usize,
+    field: Field,
     font: HFONT,
     brush: HBRUSH,
     original: String,
@@ -773,7 +836,7 @@ fn current_view(w: &Win) -> View {
         hover: w.hover.get(),
         pressed: w.pressed.get(),
         picker: w.picker.get(),
-        editing: w.edit.borrow().as_ref().map(|e| e.index),
+        editing: w.edit.borrow().as_ref().map(|e| (e.index, e.field)),
         autostart: w.autostart.get(),
     }
 }
@@ -1147,7 +1210,12 @@ fn activate(hwnd: HWND, hit: Hit) {
         }
         Hit::Edit(i) => {
             if let Some(ci) = row_of(i).and_then(|r| r.cfg_index) {
-                start_edit(hwnd, ci);
+                start_edit(hwnd, ci, Field::Alias);
+            }
+        }
+        Hit::Code(i) => {
+            if let Some(ci) = row_of(i).and_then(|r| r.cfg_index) {
+                start_edit(hwnd, ci, Field::Code);
             }
         }
         Hit::Up(i) | Hit::Down(i) => {
@@ -1196,9 +1264,6 @@ fn activate(hwnd: HWND, hit: Hit) {
                 }
             });
         }
-        Hit::CloseOnSwitch => app.update_config(|c| {
-            c.general.close_on_switch = !c.general.close_on_switch;
-        }),
         Hit::Autostart => app.toggle_autostart(),
         Hit::Promote => {
             app.update_config(|c| {
@@ -1229,13 +1294,15 @@ fn activate(hwnd: HWND, hit: Hit) {
     }
 }
 
-/// Scrolls so that the selected row with this config index is fully shown.
+/// Scrolls so that the selected row with this config index is fully shown,
+/// together with its style picker when that is open.
 fn ensure_visible(hwnd: HWND, ci: usize) {
     let Some(l) = layout_now() else { return };
     let Some(&(_, top)) = l.tops.iter().find(|(i, _)| *i == ci) else {
         return;
     };
-    let bottom = top + SEL_H + PICKER_H;
+    let open = W.with(|w| w.picker.get()) == Some(ci);
+    let bottom = top + SEL_H + if open { PICKER_H } else { 0.0 };
     let mut scroll = l.scroll;
     if top < l.viewport.y {
         scroll -= l.viewport.y - top + 8.0;
@@ -1246,34 +1313,62 @@ fn ensure_visible(hwnd: HWND, ci: usize) {
     invalidate(hwnd);
 }
 
-// ---- alias editing -------------------------------------------------------------------
+// ---- text editing --------------------------------------------------------------------
 
-fn start_edit(hwnd: HWND, ci: usize) {
+fn start_edit(hwnd: HWND, ci: usize, field: Field) {
     finish_edit(true);
     let Some(app) = app::try_app() else { return };
     let Some(flow) = W.with(|w| w.tab.get()).flow() else {
         return;
     };
     let current = app.read(|st| {
-        st.config
-            .devices(flow)
-            .get(ci)
-            .map(|d| (d.alias.clone(), st.theme.dark))
+        st.config.devices(flow).get(ci).map(|d| {
+            let value = match field {
+                Field::Alias => d.alias.clone(),
+                Field::Code => d.short.clone(),
+            };
+            (value, st.theme.dark)
+        })
     });
-    let Some((alias, dark)) = current else { return };
-    W.with(|w| w.picker.set(None));
+    let Some((value, dark)) = current else { return };
+    // The tray code lives in the style picker, which has to stay open; the alias replaces it.
+    W.with(|w| {
+        w.picker.set(match field {
+            Field::Alias => None,
+            Field::Code => Some(ci),
+        });
+    });
     ensure_visible(hwnd, ci);
     let Some(layout) = layout_now() else { return };
     let Some(&(_, top)) = layout.tops.iter().find(|(i, _)| *i == ci) else {
         return;
     };
-    if top < layout.viewport.y || top + SEL_H > layout.viewport.bottom() {
+    let (spot, limit, cue, style, subclass) = match field {
+        Field::Alias => (
+            Rect::new(116.0, top + 20.0, 300.0, 20.0),
+            60,
+            "Alias (empty = device name)",
+            0,
+            SUBCLASS_ALIAS,
+        ),
+        Field::Code => {
+            let b = code_box(top + SEL_H);
+            (
+                Rect::new(b.x + 8.0, b.y + 6.0, b.w - 16.0, 20.0),
+                icons::CODE_LEN,
+                "Auto",
+                ES_UPPERCASE,
+                SUBCLASS_CODE,
+            )
+        }
+    };
+    if top < layout.viewport.y || spot.bottom() + 6.0 > layout.viewport.bottom() {
         return;
     }
 
     let dpi = sys::dpi_of_window(hwnd);
-    let text = sys::wide(&alias);
-    let cue = sys::wide("Alias (empty = device name)");
+    let text = sys::wide(&value);
+    let cue = sys::wide(cue);
     unsafe {
         let font = CreateFontW(
             -px(14.0, dpi),
@@ -1297,11 +1392,11 @@ fn start_edit(hwnd: HWND, ci: usize) {
             WINDOW_EX_STYLE(0),
             w!("EDIT"),
             sys::pcwstr(&text),
-            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL),
-            px(116.0, dpi),
-            px(top + 20.0, dpi),
-            px(300.0, dpi),
-            px(20.0, dpi),
+            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL | style),
+            px(spot.x, dpi),
+            px(spot.y, dpi),
+            px(spot.w, dpi),
+            px(spot.h, dpi),
             Some(hwnd),
             None,
             Some(sys::hinstance()),
@@ -1318,21 +1413,22 @@ fn start_edit(hwnd: HWND, ci: usize) {
             Some(WPARAM(font.0 as usize)),
             Some(LPARAM(1)),
         );
-        SendMessageW(edit, EM_LIMITTEXT, Some(WPARAM(60)), Some(LPARAM(0)));
+        SendMessageW(edit, EM_LIMITTEXT, Some(WPARAM(limit)), Some(LPARAM(0)));
         SendMessageW(
             edit,
             EM_SETCUEBANNER,
             Some(WPARAM(1)),
             Some(LPARAM(cue.as_ptr() as isize)),
         );
-        let _ = SetWindowSubclass(edit, Some(edit_proc), 1, hwnd.0 as usize);
+        let _ = SetWindowSubclass(edit, Some(edit_proc), subclass, hwnd.0 as usize);
         W.with(|w| {
             *w.edit.borrow_mut() = Some(Edit {
                 hwnd: edit,
                 index: ci,
+                field,
                 font,
                 brush,
-                original: alias,
+                original: value,
                 dark,
             });
         });
@@ -1342,7 +1438,7 @@ fn start_edit(hwnd: HWND, ci: usize) {
     invalidate(hwnd);
 }
 
-/// Ends the alias edit and, when `commit` is set, stores a changed alias.
+/// Ends the text edit and, when `commit` is set, stores a changed value.
 /// Safe to call when nothing is being edited.
 fn finish_edit(commit: bool) {
     let Some(edit) = W.with(|w| w.edit.borrow_mut().take()) else {
@@ -1356,7 +1452,11 @@ fn finish_edit(commit: bool) {
             let n = GetWindowTextW(edit.hwnd, &mut buf);
             text = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
         }
-        let _ = RemoveWindowSubclass(edit.hwnd, Some(edit_proc), 1);
+        let subclass = match edit.field {
+            Field::Alias => SUBCLASS_ALIAS,
+            Field::Code => SUBCLASS_CODE,
+        };
+        let _ = RemoveWindowSubclass(edit.hwnd, Some(edit_proc), subclass);
         let _ = DestroyWindow(edit.hwnd);
         let _ = DeleteObject(edit.font.into());
         let _ = DeleteObject(edit.brush.into());
@@ -1365,15 +1465,24 @@ fn finish_edit(commit: bool) {
             invalidate(parent);
         }
     }
-    let text = text.trim().to_owned();
+    let text = match edit.field {
+        Field::Alias => text.trim().to_owned(),
+        Field::Code => icons::normalize_short(&text),
+    };
     if !commit || text == edit.original {
         return;
     }
     let (Some(app), Some(flow)) = (app::try_app(), W.with(|w| w.tab.get()).flow()) else {
         return;
     };
-    let index = edit.index;
-    app.update_config(move |c| rows::set_alias(c.devices_mut(flow), index, &text));
+    let (index, field) = (edit.index, edit.field);
+    app.update_config(move |c| {
+        let list = c.devices_mut(flow);
+        match field {
+            Field::Alias => rows::set_alias(list, index, &text),
+            Field::Code => rows::set_short(list, index, &text),
+        }
+    });
 }
 
 unsafe extern "system" fn edit_proc(
@@ -1387,6 +1496,17 @@ unsafe extern "system" fn edit_proc(
     let parent_hwnd = HWND(parent as *mut _);
     match msg {
         WM_CHAR if wp.0 == 13 || wp.0 == 27 => return LRESULT(0),
+        // A tray code takes letters and digits only; control keys such as Backspace pass.
+        WM_CHAR
+            if id == SUBCLASS_CODE
+                && wp.0 >= 32
+                && !u32::try_from(wp.0)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .is_some_and(|c| c.is_ascii_alphanumeric()) =>
+        {
+            return LRESULT(0);
+        }
         WM_KEYDOWN if wp.0 == VK_RETURN.0 as usize => {
             let _ = PostMessageW(Some(parent_hwnd), WM_EDIT_DONE, WPARAM(1), LPARAM(0));
             return LRESULT(0);

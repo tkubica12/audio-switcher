@@ -11,6 +11,8 @@ pub struct IconKind {
     pub key: &'static str,
     pub label: &'static str,
     pub glyph: char,
+    /// What the tray icon shows for a device of this kind until the user picks a code.
+    pub code: &'static str,
 }
 
 pub const ICONS: &[IconKind] = &[
@@ -18,73 +20,109 @@ pub const ICONS: &[IconKind] = &[
         key: "laptop",
         label: "Laptop",
         glyph: '\u{E7F8}',
+        code: "NB",
     },
     IconKind {
         key: "speaker",
         label: "Speaker",
         glyph: '\u{E7F5}',
+        code: "SP",
     },
     IconKind {
         key: "headphones",
         label: "Headphones",
         glyph: '\u{E7F6}',
+        code: "PH",
     },
     IconKind {
         key: "headset",
         label: "Headset",
         glyph: '\u{E95B}',
+        code: "HS",
     },
     IconKind {
         key: "earbuds",
         label: "Earbuds",
         glyph: '\u{F4C0}',
+        code: "EB",
     },
     IconKind {
         key: "microphone",
         label: "Microphone",
         glyph: '\u{E720}',
+        code: "MI",
     },
     IconKind {
         key: "webcam",
         label: "Webcam",
         glyph: '\u{E8B8}',
+        code: "CM",
     },
     IconKind {
         key: "monitor",
         label: "Monitor",
         glyph: '\u{E7F4}',
+        code: "MO",
     },
     IconKind {
         key: "usb",
         label: "USB",
         glyph: '\u{E88E}',
+        code: "US",
     },
     IconKind {
         key: "bluetooth",
         label: "Bluetooth",
         glyph: '\u{E702}',
+        code: "BT",
     },
     IconKind {
         key: "car",
         label: "Car",
         glyph: '\u{E804}',
+        code: "CR",
     },
     IconKind {
         key: "home",
         label: "Home",
         glyph: '\u{E80F}',
+        code: "HM",
     },
     IconKind {
         key: "projector",
         label: "Projector",
         glyph: '\u{E95D}',
+        code: "PJ",
     },
     IconKind {
         key: "devices",
         label: "Other",
         glyph: '\u{E772}',
+        code: "AU",
     },
 ];
+
+/// Longest tray code: the icon has room for two characters per device.
+pub const CODE_LEN: usize = 2;
+
+/// A tray code as typed by the user: ASCII letters and digits only, upper case, at most two.
+pub fn normalize_short(s: &str) -> String {
+    s.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(CODE_LEN)
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+/// The code the tray icon shows: the user's own, or the one that belongs to the glyph.
+pub fn tray_code(short: &str, icon: &IconKind) -> String {
+    let own = normalize_short(short);
+    if own.is_empty() {
+        icon.code.to_string()
+    } else {
+        own
+    }
+}
 
 pub fn icon_by_key(key: &str) -> Option<&'static IconKind> {
     let key = key.trim();
@@ -231,5 +269,26 @@ mod tests {
         for (i, a) in ICONS.iter().enumerate() {
             assert!(ICONS.iter().skip(i + 1).all(|b| b.key != a.key));
         }
+    }
+
+    #[test]
+    fn every_icon_has_a_valid_default_code() {
+        for i in ICONS {
+            assert_eq!(normalize_short(i.code), i.code, "{}", i.key);
+            assert_eq!(i.code.len(), CODE_LEN, "{}", i.key);
+        }
+    }
+
+    #[test]
+    fn tray_codes_are_normalised_and_fall_back_to_the_glyph() {
+        assert_eq!(normalize_short(" ph "), "PH");
+        assert_eq!(normalize_short("1m-extra"), "1M");
+        assert_eq!(normalize_short("s"), "S");
+        assert_eq!(normalize_short("\u{10C}t"), "T");
+        assert_eq!(normalize_short("-- "), "");
+        let headset = icon_by_key("headset").unwrap();
+        assert_eq!(tray_code("", headset), "HS");
+        assert_eq!(tray_code("??", headset), "HS");
+        assert_eq!(tray_code("sc", headset), "SC");
     }
 }

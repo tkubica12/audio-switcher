@@ -120,7 +120,7 @@ pub fn dispatch(command: Command) -> i32 {
 pub fn print_help() {
     println!(
         "audio-switcher {}\n\
-         Tray indicators and a one-click flyout for the default Windows audio output and input.\n\
+         A tray icon with the current input and output, and a one-click flyout to switch them.\n\
          \n\
          USAGE:\n    audio-switcher [OPTIONS]\n\
          \n\

@@ -4,6 +4,27 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-01
+
+### Changed
+- **One tray icon instead of two.** The top half shows the current input, the bottom half the
+  current output. Each half is a chip in the colour of the device with a two-letter code (`NB`
+  notebook, `PH` headphones, `ST` streaming speaker, ...) and a small volume bar; a red cross means
+  muted and a grey chip means no device. The two letters come from a built-in pixel font so they
+  stay sharp at 16 to 24 pixels. The tooltip lists both devices and their volume, and a middle click
+  mutes the half under the pointer.
+- **The flyout stays open after you pick a device**, so you can set its volume right away. It closes
+  when it loses focus or on <kbd>Esc</kbd>. The option to close it after a switch is gone; an old
+  `close_on_switch` line in the config file is ignored.
+- The Windows 11 option that pins the tray icon next to the clock now says *icon*, not *icons*.
+
+### Added
+- A per-device **tray code**: two letters or digits, set in Settings (click the icon of a device) or
+  with the `short` key in `config.toml`. Without one, the code of the glyph is used. Two Bluetooth
+  headsets with the same glyph can now be told apart by their codes and colours.
+- When the new version starts for the first time, the leftover second tray icon of 0.1.0 is removed
+  from the Windows notification-area settings.
+
 ## [0.1.0] - 2026-11-30
 
 First release.

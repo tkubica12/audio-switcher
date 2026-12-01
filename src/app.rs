@@ -1,5 +1,5 @@
-//! Application core: owns the audio backend and the configuration, keeps the two tray
-//! indicators current, shows the right-click menu and routes every action coming from the UI.
+//! Application core: owns the audio backend and the configuration, keeps the tray indicator
+//! current, shows the right-click menu and routes every action coming from the UI.
 
 use std::cell::{Cell, RefCell};
 use std::mem::size_of;
@@ -23,12 +23,12 @@ use crate::audio::wasapi::Wasapi;
 use crate::audio::{Backend, Flow, Snapshot, Volume, DIRTY_ALL, DIRTY_DEFAULTS, DIRTY_VOLUME};
 use crate::config::{self, Config, DeviceCfg};
 use crate::flyout::{self, Anchor};
-use crate::icons::{self, Rgb};
 use crate::model::{self, FlowView};
 use crate::settings::{self, Tab};
 use crate::sys;
 use crate::theme::Theme;
-use crate::trayicon::{self, IconSpec, IconState};
+use crate::tip;
+use crate::trayicon::{self, HalfSpec, IconSpec, IconState};
 
 pub const WM_APP_TRAY: u32 = WM_APP + 1;
 pub const WM_APP_AUDIO: u32 = WM_APP + 2;
@@ -42,6 +42,9 @@ const TIMER_NOTICE: usize = 5;
 
 const NIN_SELECT: u32 = 0x400;
 const NIN_KEYSELECT: u32 = 0x401;
+
+/// Identifier of our one tray icon.
+const TRAY_UID: u32 = 1;
 
 const NOTICE_TTL: Duration = Duration::from_secs(6);
 
@@ -65,36 +68,8 @@ pub fn fi(flow: Flow) -> usize {
     }
 }
 
-pub fn flow_of_uid(uid: u32) -> Option<Flow> {
-    match uid {
-        1 => Some(Flow::Render),
-        2 => Some(Flow::Capture),
-        _ => None,
-    }
-}
-
 pub fn pct(level: f32) -> u32 {
     (level.clamp(0.0, 1.0) * 100.0).round() as u32
-}
-
-/// A tray tooltip holds 127 UTF-16 units; longer text is cut on a character and ends in an ellipsis.
-fn tip_units(tip: &str) -> Vec<u16> {
-    const LIMIT: usize = 127;
-    let units: Vec<u16> = tip.encode_utf16().collect();
-    if units.len() <= LIMIT {
-        return units;
-    }
-    let mut out = Vec::with_capacity(LIMIT);
-    for ch in tip.chars() {
-        let mut buf = [0u16; 2];
-        let encoded = ch.encode_utf16(&mut buf);
-        if out.len() + encoded.len() >= LIMIT {
-            break;
-        }
-        out.extend_from_slice(encoded);
-    }
-    out.push(0x2026);
-    out
 }
 
 pub struct Options {
@@ -147,16 +122,12 @@ impl State {
 
 #[derive(Clone, PartialEq)]
 struct TrayKey {
-    glyph: char,
-    color: Rgb,
-    level: u32,
-    state: IconState,
+    spec: IconSpec,
     size: u32,
     tip: String,
 }
 
 struct TrayIcon {
-    uid: u32,
     added: bool,
     hicon: Option<HICON>,
     key: Option<TrayKey>,
@@ -167,7 +138,7 @@ pub struct App {
     pub demo: bool,
     backend: Box<dyn Backend>,
     st: RefCell<State>,
-    tray: RefCell<[TrayIcon; 2]>,
+    tray: RefCell<TrayIcon>,
     readd_tray: Cell<bool>,
     promote_tries: Cell<u32>,
     refreshing: Cell<bool>,
@@ -386,27 +357,27 @@ impl App {
 
     // ---- tray ---------------------------------------------------------------------------
 
-    fn tray_data(&self, uid: u32) -> NOTIFYICONDATAW {
+    fn tray_data(&self) -> NOTIFYICONDATAW {
         NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: self.hwnd,
-            uID: uid,
+            uID: TRAY_UID,
             ..Default::default()
         }
     }
 
-    fn tray_full(&self, uid: u32, icon: HICON, tip: &str) -> NOTIFYICONDATAW {
-        let mut d = self.tray_data(uid);
+    fn tray_full(&self, icon: HICON, tip: &str) -> NOTIFYICONDATAW {
+        let mut d = self.tray_data();
         d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         d.uCallbackMessage = WM_APP_TRAY;
         d.hIcon = icon;
-        let units = tip_units(tip);
+        let units = tip::units(tip);
         d.szTip[..units.len()].copy_from_slice(&units);
         d
     }
 
-    fn tray_add(&self, uid: u32, icon: HICON, tip: &str) -> bool {
-        let mut d = self.tray_full(uid, icon, tip);
+    fn tray_add(&self, icon: HICON, tip: &str) -> bool {
+        let mut d = self.tray_full(icon, tip);
         unsafe {
             if !Shell_NotifyIconW(NIM_ADD, &d).as_bool() {
                 return false;
@@ -417,94 +388,96 @@ impl App {
         true
     }
 
-    fn tray_modify(&self, uid: u32, icon: HICON, tip: &str) -> bool {
-        let d = self.tray_full(uid, icon, tip);
+    fn tray_modify(&self, icon: HICON, tip: &str) -> bool {
+        let d = self.tray_full(icon, tip);
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &d).as_bool() }
     }
 
-    fn tray_remove(&self, uid: u32) {
-        let d = self.tray_data(uid);
+    fn tray_remove(&self) {
+        let d = self.tray_data();
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &d);
         }
     }
 
-    /// Brings both tray icons in line with the current default devices.
+    /// Brings the tray icon in line with the current default devices.
     pub fn sync_tray(&self) {
         let size = tray_icon_px();
-        for flow in Flow::ALL {
-            let i = fi(flow);
-            let (spec, tip) = self.read(|s| tray_spec(&s.views[i]));
-            let key = TrayKey {
-                glyph: spec.glyph,
-                color: spec.color,
-                level: (spec.level * 20.0).round() as u32,
-                state: spec.state,
-                size,
-                tip: tip.clone(),
-            };
-            let (uid, added, same) = {
-                let t = self.tray.borrow();
-                (t[i].uid, t[i].added, t[i].key.as_ref() == Some(&key))
-            };
-            if added && same {
-                continue;
-            }
-            let Some(icon) = trayicon::render(&spec, size) else {
-                continue;
-            };
-            let ok = if added {
-                self.tray_modify(uid, icon, &tip)
-            } else {
-                self.tray_add(uid, icon, &tip)
-            };
+        let (spec, tip) = self.read(|s| tray_spec(&s.views));
+        let key = TrayKey {
+            spec,
+            size,
+            tip: tip.clone(),
+        };
+        let (added, same) = {
+            let t = self.tray.borrow();
+            (t.added, t.key.as_ref() == Some(&key))
+        };
+        if added && same {
+            return;
+        }
+        let Some(icon) = trayicon::render(&spec, size) else {
+            self.set_timer(TIMER_TRAY, 2000);
+            return;
+        };
+        let ok = if added {
+            self.tray_modify(icon, &tip)
+        } else {
+            self.tray_add(icon, &tip)
+        };
+        {
             let mut t = self.tray.borrow_mut();
             if ok {
-                if let Some(old) = t[i].hicon.replace(icon) {
+                if let Some(old) = t.hicon.replace(icon) {
                     trayicon::destroy(old);
                 }
-                t[i].added = true;
-                t[i].key = Some(key);
+                t.added = true;
+                t.key = Some(key);
             } else {
                 trayicon::destroy(icon);
-                t[i].added = false;
+                t.added = false;
             }
         }
-        let all_added = self.tray.borrow().iter().all(|t| t.added);
-        if all_added {
+        if ok {
             self.kill_timer(TIMER_TRAY);
         } else {
             self.set_timer(TIMER_TRAY, 2000);
         }
     }
 
-    /// Screen rectangle of one of our tray icons, when the shell knows it.
-    pub fn tray_rect(&self, uid: u32) -> Option<RECT> {
+    /// Screen rectangle of our tray icon, when the shell knows it.
+    pub fn tray_rect(&self) -> Option<RECT> {
         let id = NOTIFYICONIDENTIFIER {
             cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
             hWnd: self.hwnd,
-            uID: uid,
+            uID: TRAY_UID,
             ..Default::default()
         };
         unsafe { Shell_NotifyIconGetRect(&id).ok() }
     }
 
+    /// The half of the tray icon under a screen point (input on top, output below), when the
+    /// point is on the icon.
+    pub fn half_at(&self, point: POINT) -> Option<Flow> {
+        let r = self.tray_rect()?;
+        let inside =
+            point.x >= r.left && point.x < r.right && point.y >= r.top && point.y < r.bottom;
+        inside.then(|| trayicon::flow_at(point.y, r.top, r.bottom))
+    }
+
     fn on_tray(&self, wp: usize, lp: isize) {
         let event = sys::loword(lp as usize);
-        let uid = sys::hiword(lp as usize);
         let point = POINT {
             x: sys::get_x(wp as isize),
             y: sys::get_y(wp as isize),
         };
-        crate::trace!("tray event {event:#x} uid {uid} at {},{}", point.x, point.y);
+        crate::trace!("tray event {event:#x} at {},{}", point.x, point.y);
         match event {
-            NIN_SELECT | NIN_KEYSELECT => flyout::toggle(Anchor::Icon { uid, point }),
+            NIN_SELECT => flyout::toggle(Anchor::Icon { point }),
+            // A key press carries no pointer position to tell the halves apart by.
+            NIN_KEYSELECT => flyout::toggle(Anchor::Auto),
             WM_CONTEXTMENU => self.show_menu(point),
-            WM_MBUTTONUP => {
-                if let Some(flow) = flow_of_uid(uid) {
-                    self.toggle_mute_current(flow);
-                }
-            }
+            WM_MBUTTONUP => self.toggle_mute_current(self.half_at(point).unwrap_or(Flow::Render)),
             _ => {}
         }
     }
@@ -525,7 +498,7 @@ impl App {
         if let Some(exe) = sys::exe_path() {
             let (found, changed) = sys::promote_tray_icons(&exe);
             crate::trace!("promote tray icons: found {found}, changed {changed}");
-            done = found >= 2;
+            done = found >= 1;
         }
         if done || tries >= 8 {
             self.kill_timer(TIMER_PROMOTE);
@@ -631,10 +604,9 @@ impl App {
             }
             TIMER_TRAY => {
                 if self.readd_tray.replace(false) {
-                    for t in self.tray.borrow_mut().iter_mut() {
-                        t.added = false;
-                        t.key = None;
-                    }
+                    let mut t = self.tray.borrow_mut();
+                    t.added = false;
+                    t.key = None;
                 }
                 self.sync_tray();
             }
@@ -651,14 +623,12 @@ impl App {
     fn shutdown(&self) {
         self.kill_timer(TIMER_TRAY);
         let mut t = self.tray.borrow_mut();
-        for icon in t.iter_mut() {
-            if icon.added {
-                self.tray_remove(icon.uid);
-                icon.added = false;
-            }
-            if let Some(h) = icon.hicon.take() {
-                trayicon::destroy(h);
-            }
+        if t.added {
+            self.tray_remove();
+            t.added = false;
+        }
+        if let Some(h) = t.hicon.take() {
+            trayicon::destroy(h);
         }
     }
 }
@@ -668,48 +638,55 @@ fn tray_icon_px() -> u32 {
     px.max(16) as u32
 }
 
-/// What the tray icon of one flow shows: the glyph and colour of the current device, its volume.
-fn tray_spec(view: &FlowView) -> (IconSpec, String) {
-    let flow = view.flow;
-    let title = flow.title();
+/// One half of the tray icon and the tooltip line that goes with it.
+fn tray_half(view: &FlowView) -> (HalfSpec, tip::Line) {
+    let head = format!("{}: ", view.flow.title());
     match view.current().filter(|s| s.is_connected()) {
         Some(slot) => {
             let vol = slot.volume;
-            let level = vol.map(|v| v.level).unwrap_or(1.0);
-            let muted = vol.map(|v| v.muted).unwrap_or(false);
-            let spec = IconSpec {
-                flow,
-                glyph: slot.icon.glyph,
-                color: slot.color,
-                level: (level * 20.0).round() / 20.0,
-                state: if muted {
-                    IconState::Muted
-                } else {
-                    IconState::Normal
-                },
+            let state = if vol.is_some_and(|v| v.muted) {
+                IconState::Muted
+            } else {
+                IconState::Normal
             };
-            let mut tip = format!("{title}: {}", slot.label);
-            match vol {
-                Some(v) if v.muted => tip.push_str(" \u{2014} muted"),
-                Some(v) => tip.push_str(&format!(" \u{2014} {}%", pct(v.level))),
-                None => {}
-            }
-            if let Some(note) = &view.comms_note {
-                tip.push_str(&format!("\nCalls: {note}"));
-            }
-            (spec, tip)
+            let tail = match vol {
+                Some(v) if v.muted => " \u{2014} muted".to_string(),
+                Some(v) => format!(" \u{2014} {}%", pct(v.level)),
+                None => String::new(),
+            };
+            let half = HalfSpec::new(&slot.code, slot.color, vol.map_or(1.0, |v| v.level), state);
+            let line = tip::Line {
+                head,
+                label: slot.label.clone(),
+                tail,
+            };
+            (half, line)
         }
         None => {
-            let spec = IconSpec {
-                flow,
-                glyph: icons::default_icon(flow).glyph,
-                color: icons::NEUTRAL,
-                level: 0.0,
-                state: IconState::NoDevice,
+            let line = tip::Line {
+                head,
+                label: "no device".into(),
+                tail: String::new(),
             };
-            (spec, format!("{title}: no device"))
+            (HalfSpec::no_device(), line)
         }
     }
+}
+
+/// What the tray icon shows: the input on top of the output, each as the short code and colour
+/// of the current device with its volume, and the same in words for the tooltip.
+fn tray_spec(views: &[FlowView; 2]) -> (IconSpec, String) {
+    let (input, input_line) = tray_half(&views[fi(Flow::Capture)]);
+    let (output, output_line) = tray_half(&views[fi(Flow::Render)]);
+    let notes: Vec<String> = [Flow::Capture, Flow::Render]
+        .into_iter()
+        .filter_map(|flow| {
+            let note = views[fi(flow)].comms_note.as_ref()?;
+            Some(format!("{} for calls: {note}", flow.title()))
+        })
+        .collect();
+    let tip = tip::compose(&[input_line, output_line], &notes);
+    (IconSpec { input, output }, tip)
 }
 
 // ---- menu helpers -----------------------------------------------------------------------------
@@ -858,10 +835,11 @@ fn fatal(text: &str) {
 }
 
 fn demo_config() -> Config {
-    let dev = |id: &str, name: &str, alias: &str, icon: &str, color: &str| DeviceCfg {
+    let dev = |id: &str, name: &str, alias: &str, icon: &str, color: &str, short: &str| DeviceCfg {
         id: id.into(),
         name: name.into(),
         alias: alias.into(),
+        short: short.into(),
         icon: icon.into(),
         color: color.into(),
     };
@@ -873,6 +851,7 @@ fn demo_config() -> Config {
                 "Laptop",
                 "laptop",
                 "blue",
+                "",
             ),
             dev(
                 "demo-out-room",
@@ -880,6 +859,7 @@ fn demo_config() -> Config {
                 "Living room",
                 "speaker",
                 "purple",
+                "ST",
             ),
             dev(
                 "demo-out-buds",
@@ -887,6 +867,7 @@ fn demo_config() -> Config {
                 "Aurora Buds",
                 "earbuds",
                 "orange",
+                "AB",
             ),
             dev(
                 "demo-out-over",
@@ -894,6 +875,7 @@ fn demo_config() -> Config {
                 "Nimbus",
                 "headphones",
                 "teal",
+                "",
             ),
         ],
         inputs: vec![
@@ -903,6 +885,7 @@ fn demo_config() -> Config {
                 "Aurora Buds",
                 "earbuds",
                 "orange",
+                "AB",
             ),
             dev(
                 "demo-in-over",
@@ -910,6 +893,7 @@ fn demo_config() -> Config {
                 "Nimbus",
                 "headset",
                 "teal",
+                "",
             ),
             dev(
                 "demo-in-cam",
@@ -917,6 +901,7 @@ fn demo_config() -> Config {
                 "Webcam",
                 "webcam",
                 "green",
+                "",
             ),
             dev(
                 "demo-in-laptop",
@@ -924,6 +909,7 @@ fn demo_config() -> Config {
                 "Laptop",
                 "laptop",
                 "blue",
+                "",
             ),
         ],
         ..Config::default()
@@ -971,6 +957,15 @@ fn seed_config(config: &mut Config, snap: &Snapshot) {
 }
 
 const MAIN_CLASS: &str = "AudioSwitcherMain";
+
+/// Version 0.1 showed a second tray icon for the input; Windows keeps listing it in the taskbar
+/// settings until the record it made for it is deleted.
+fn forget_second_icon() {
+    let removed = sys::exe_path().map_or(0, |exe| sys::remove_legacy_tray_entries(&exe));
+    if removed > 0 {
+        crate::trace!("removed {removed} stale tray icon record(s) of an older version");
+    }
+}
 
 /// Asks the running instance to exit; false when none is running.
 pub fn quit_running() -> bool {
@@ -1088,20 +1083,11 @@ fn run_inner(opts: &Options) -> i32 {
             warning,
             notice: None,
         }),
-        tray: RefCell::new([
-            TrayIcon {
-                uid: 1,
-                added: false,
-                hicon: None,
-                key: None,
-            },
-            TrayIcon {
-                uid: 2,
-                added: false,
-                hicon: None,
-                key: None,
-            },
-        ]),
+        tray: RefCell::new(TrayIcon {
+            added: false,
+            hicon: None,
+            key: None,
+        }),
         readd_tray: Cell::new(false),
         promote_tries: Cell::new(0),
         refreshing: Cell::new(false),
@@ -1112,6 +1098,9 @@ fn run_inner(opts: &Options) -> i32 {
     flyout::create(hwnd);
     app.rebuild();
     app.schedule_promotion();
+    if !opts.demo {
+        forget_second_icon();
+    }
     if first_run {
         settings::open(Tab::Outputs);
     }
@@ -1126,27 +1115,4 @@ fn run_inner(opts: &Options) -> i32 {
     flyout::destroy();
     settings::destroy();
     0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::tip_units;
-
-    #[test]
-    fn short_tips_are_kept() {
-        let units = tip_units("Output: Laptop \u{2014} 50%");
-        assert_eq!(
-            String::from_utf16(&units).unwrap(),
-            "Output: Laptop \u{2014} 50%"
-        );
-    }
-
-    #[test]
-    fn long_tips_end_in_an_ellipsis_and_never_split_a_character() {
-        let tip = "\u{1F3A7}".repeat(100);
-        let units = tip_units(&tip);
-        assert!(units.len() <= 127);
-        assert_eq!(*units.last().unwrap(), 0x2026);
-        assert!(String::from_utf16(&units).is_ok());
-    }
 }

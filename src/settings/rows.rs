@@ -21,6 +21,10 @@ pub struct Row {
     pub icon_key: String,
     /// Configured colour, empty when automatic.
     pub color_key: String,
+    /// Configured tray code, empty when automatic.
+    pub short: String,
+    /// The two characters the tray indicator shows for this device.
+    pub code: String,
     /// The device is the current default (apps and system sounds).
     pub current: bool,
 }
@@ -88,6 +92,8 @@ pub fn build_rows(
             color: slot.color,
             icon_key: cfg.icon.clone(),
             color_key: cfg.color.clone(),
+            short: cfg.short.clone(),
+            code: slot.code,
         });
     }
 
@@ -101,6 +107,7 @@ pub fn build_rows(
     others.sort_by_key(|e| (state_rank(e.state), e.name.to_lowercase()));
 
     for e in others {
+        let icon = icons::auto_icon(&e.name, flow, e.form_factor);
         rows.push(Row {
             cfg_index: None,
             id: Some(e.id.clone()),
@@ -111,10 +118,12 @@ pub fn build_rows(
             } else {
                 Presence::NotConnected(e.state)
             },
-            icon: icons::auto_icon(&e.name, flow, e.form_factor),
+            icon,
             color: icons::auto_color(&e.name),
             icon_key: String::new(),
             color_key: String::new(),
+            short: String::new(),
+            code: icons::tray_code("", icon),
             current: is_current(Some(e.id.as_str())),
         });
     }
@@ -188,6 +197,13 @@ pub fn set_icon(list: &mut [DeviceCfg], index: usize, key: &str) {
 pub fn set_color(list: &mut [DeviceCfg], index: usize, color: &str) {
     if let Some(d) = list.get_mut(index) {
         d.color = color.to_owned();
+    }
+}
+
+/// The tray code is kept as the indicator will draw it; empty restores the icon's own code.
+pub fn set_short(list: &mut [DeviceCfg], index: usize, short: &str) {
+    if let Some(d) = list.get_mut(index) {
+        d.short = icons::normalize_short(short);
     }
 }
 
@@ -327,6 +343,36 @@ mod tests {
         set_color(&mut list, 0, "");
         assert!(list[0].alias.is_empty() && list[0].icon.is_empty() && list[0].color.is_empty());
         set_alias(&mut list, 4, "ignored");
+    }
+
+    #[test]
+    fn tray_codes_are_normalised_when_set() {
+        let mut list = vec![cfg("a", "A")];
+        set_short(&mut list, 0, " sc7 ");
+        assert_eq!(list[0].short, "SC");
+        set_short(&mut list, 0, "é!");
+        assert_eq!(list[0].short, "");
+        set_short(&mut list, 0, "1m");
+        assert_eq!(list[0].short, "1M");
+        set_short(&mut list, 3, "ignored");
+
+        let s = snap(vec![ep(
+            "a",
+            "Speakers (Acme)",
+            Flow::Render,
+            DevState::Active,
+        )]);
+        let mut cfgs = vec![cfg("a", "Speakers (Acme)")];
+        set_short(&mut cfgs, 0, "st");
+        let rows = build_rows(Flow::Render, &cfgs, &s, false);
+        assert_eq!(
+            (rows[0].short.as_str(), rows[0].code.as_str()),
+            ("ST", "ST")
+        );
+        cfgs[0].short.clear();
+        let rows = build_rows(Flow::Render, &cfgs, &s, false);
+        assert_eq!(rows[0].short, "");
+        assert_eq!(rows[0].code, rows[0].icon.code);
     }
 
     #[test]

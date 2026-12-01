@@ -7,18 +7,20 @@
 **See, switch and adjust the default Windows audio output and input with one click.**
 
 Windows hides this behind a tray flyout, a Settings page and a long list of devices you never use.
-audio-switcher puts it where you can see it. Two icons next to the clock show the current output and
-the current input at a glance. Click one, pick a device from a short list of *your* devices, and you
-are done. Volume and mute sit in the same place.
+audio-switcher puts it where you can see it. One icon next to the clock shows the current input (top
+half) and the current output (bottom half) as two short codes. Click it, pick a device from a short
+list of *your* devices, and you are done. Volume and mute sit in the same place.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/tray-dark.png">
-    <img alt="The tray indicators: coloured chips with a device glyph and a volume bar" src="docs/tray-light.png" width="372">
+    <img alt="Six states of the tray icon: a coloured chip with a two-letter code and a volume bar for the input on the top half and for the output on the bottom half" src="docs/tray-light.png" width="400">
   </picture>
   <br>
-  <sub>Top row: outputs (rounded squares). Bottom row: inputs (circles). The bar is the volume, a red
-  slash means muted, and grey means no device.</sub>
+  <sub>The tray icon in six situations, drawn at 24 pixels as a 150 % display shows it and enlarged
+  four times. Top half: the input. Bottom half: the output. Each half has the colour and the
+  two-letter code of its device and a bar for the volume. Two headsets share a glyph but have their
+  own codes (3rd and 4th icon). A red cross means muted (5th), a grey chip means no device (6th).</sub>
 </p>
 
 <p align="center">
@@ -33,17 +35,19 @@ are done. Volume and mute sit in the same place.
 
 ## Features
 
-- **At a glance.** Two tray indicators, always current. The output is a rounded square, the input is
-  a circle, so you never confuse them. The glyph (laptop, speaker, earbuds, headphones, headset,
-  webcam, microphone, ...) and the colour identify the device, a bar shows the volume, a red slash
-  means muted and grey means there is no device. The tooltip names the device and its volume.
+- **At a glance.** One tray icon, always current: the input on the top half, the output on the
+  bottom half. Each half is a chip in the colour of the device with a two-letter code you choose
+  (`NB` notebook, `PH` headphones, `ST` streaming speaker, ...) and a small bar for the volume. A red
+  cross means muted and a grey chip means there is no device. The tooltip names both devices and
+  their volume.
 - **One click to the list, one click to switch.** The flyout opens next to the icon, lists only the
   devices you chose, in your order, and marks the current one. Clicking a device makes it the
   default for every Windows role (default, media and communications; you can narrow that down).
+  The flyout stays open, so you can adjust the volume right after.
 - **Volume where you switch.** The current output and the current input have a slider and a mute
-  button. The mouse wheel, the arrow keys and a middle click on a tray icon work too.
-- **Only what you care about.** In Settings you tick the devices to offer, rename them, restyle them
-  and put them in order. Everything else stays out of the way.
+  button. The mouse wheel, the arrow keys and a middle click on a half of the tray icon work too.
+- **Only what you care about.** In Settings you tick the devices to offer, rename them, restyle them,
+  give them a tray code and put them in order. Everything else stays out of the way.
 - **Devices that are not connected stay in the list.** A Bluetooth headset that is switched off is
   shown greyed out and becomes selectable the moment it connects. Nothing silently falls back to a
   device you did not choose.
@@ -104,20 +108,27 @@ SmartScreen warning; the install script downloads with PowerShell, which does no
 
 ## Using it
 
-### The tray icons
+### The tray icon
 
 | Action | Result |
 | --- | --- |
 | Left click | Opens the flyout (click again to close it). |
 | Right click | Opens the menu: the outputs and the inputs as radio items, Settings, Start with Windows, Windows sound settings, About, Exit. |
-| Middle click | Mutes or unmutes the device that icon shows. |
-| Hover | Shows, for example, `Output: Laptop — 42%`. If the communications default is a different device, a second line says `Calls: ...`. |
+| Middle click | Mutes or unmutes the device of the half you click: the top half is the input, the bottom half the output. |
+| Hover | Shows, for example, `Input: Laptop — 72%` and `Output: Headphones — 42%` on two lines. If the communications default is a different device, a third line says `Output for calls: ...` (when it fits into the 127 characters Windows allows). |
 
-Windows 11 puts new tray icons in the overflow menu. At start the app asks Windows to show both of
-its icons next to the clock (Settings → General → *Keep both tray icons next to the clock*). If they
-are still hidden, open *Windows Settings → Personalization → Taskbar → Other system tray icons* and
-switch audio-switcher on, or drag the icons out of the overflow menu. Windows decides the order of
-the two icons; drag them to rearrange.
+Every half shows a two-letter code. Until you choose one, it comes from the glyph of the device:
+`NB` laptop, `SP` speaker, `PH` headphones, `HS` headset, `EB` earbuds, `MI` microphone, `CM` webcam,
+`MO` monitor, `US` USB, `BT` Bluetooth, `CR` car, `HM` home, `PJ` projector, `AU` other. Give each
+device you use its own code (for example `SC` and `1M` for two Bluetooth headsets, `ST` for a
+streaming speaker) in Settings or with the `short` key in the config file. The code and the colour
+together tell the devices apart at a glance, even at 16 pixels.
+
+Windows 11 puts new tray icons in the overflow menu. At start the app asks Windows to show its icon
+next to the clock (Settings → General → *Keep the tray icon next to the clock*). If it is still
+hidden, open *Windows Settings → Personalization → Taskbar → Other system tray icons* and switch
+audio-switcher on, or drag the icon out of the overflow menu. Version 0.1.0 had two icons; the
+second one is removed the first time 0.2.0 starts.
 
 ### The flyout
 
@@ -128,8 +139,9 @@ the two icons; drag them to rearrange.
   </picture>
 </p>
 
-- Click a device to make it the default. The flyout closes (this can be turned off). If the current
-  device is not in your list, it is shown at the top, so the flyout never hides what is in use.
+- Click a device to make it the default. The flyout stays open, so you can set the volume of the new
+  device straight away. If the current device is not in your list, it is shown at the top, so the
+  flyout never hides what is in use.
 - The current device of each section has a slider and a mute button (the speaker icon next to the
   slider). Devices that are not connected are greyed out and cannot be selected.
 - If the communications default differs from the current device, a click on the current device sets
@@ -138,8 +150,9 @@ the two icons; drag them to rearrange.
   <kbd>Space</kbd> switch, <kbd>←</kbd> <kbd>→</kbd> change the volume of the focused row by 2 %,
   <kbd>M</kbd> mutes, <kbd>Esc</kbd> closes. The mouse wheel over a row changes that row's volume;
   over anything else in a section, the volume of its current device.
-- The flyout closes when it loses focus. Starting audio-switcher a second time shows the flyout of
-  the running copy instead of starting another one.
+- The flyout closes when it loses focus (you click somewhere else) or when you press <kbd>Esc</kbd>;
+  it never closes just because you chose a device. Starting audio-switcher a second time shows the
+  flyout of the running copy instead of starting another one.
 
 ### Settings
 
@@ -148,24 +161,31 @@ Open them from the flyout footer or from the tray menu.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/settings-outputs-dark.png">
-    <img alt="Settings: the outputs tab" src="docs/settings-outputs-light.png" width="400">
+    <img alt="Settings: the outputs tab" src="docs/settings-outputs-light.png" width="270">
+  </picture>
+  &nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/settings-picker-dark.png">
+    <img alt="Settings: the glyph, colour and tray code of a device" src="docs/settings-picker-light.png" width="270">
   </picture>
   &nbsp;
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/settings-general-dark.png">
-    <img alt="Settings: the general tab" src="docs/settings-general-light.png" width="400">
+    <img alt="Settings: the general tab" src="docs/settings-general-light.png" width="270">
   </picture>
 </p>
 
 - **Outputs** and **Inputs.** Tick the devices to offer. Selected devices come first, in the order
-  they appear in the flyout; the arrows reorder them. Click the icon of a device to choose another
-  glyph or colour, and the pencil to give it a short alias. Every device you select gets its own
-  colour, so two headsets with the same glyph can still be told apart. Below, *Other devices* lists
-  everything else Windows knows, connected or not. *Also list devices that Windows reports as not
-  present* adds the ones that were removed long ago.
-- **General.** Choose the roles that are switched together, whether the flyout closes after a
-  switch, *Start with Windows*, and whether the app asks Windows to keep its icons next to the
-  clock. The *About* section shows the version and opens the config file or folder.
+  they appear in the flyout; the arrows reorder them. The pencil gives a device a short alias. Click
+  the icon of a device to choose another glyph or colour and its **tray code**, the two letters (or
+  digits) shown on the tray icon while the device is the current one; the preview next to the field
+  shows the chip as it will look. Leave the code empty (*Auto*) to use the default of the glyph.
+  Every device you select gets its own colour, so two headsets with the same glyph can still be told
+  apart. Below, *Other devices* lists everything else Windows knows, connected or not. *Also list
+  devices that Windows reports as not present* adds the ones that were removed long ago.
+- **General.** Choose the roles that are switched together, *Start with Windows*, and whether the
+  app asks Windows to keep its icon next to the clock. The *About* section shows the version and
+  opens the config file or folder.
 
 Changes are saved immediately.
 
@@ -190,12 +210,12 @@ version = 1
 roles = ["console", "multimedia", "communications"]  # empty = all three
 show_not_present = false
 promote_tray_icons = true
-close_on_switch = true
 
 [[output]]
 id = "{0.0.0.00000000}.{00000000-0000-0000-0000-000000000001}"
 name = "Speakers (Example High Definition Audio)"
 alias = "Laptop"      # optional
+short = "NB"          # optional: two letters or digits on the tray icon
 icon = "laptop"       # optional: chosen from the name when left out
 color = "blue"        # optional: chosen from the name when left out
 
@@ -210,6 +230,9 @@ color = "blue"
 - **Icons:** `laptop`, `speaker`, `headphones`, `headset`, `earbuds`, `microphone`, `webcam`,
   `monitor`, `usb`, `bluetooth`, `car`, `home`, `projector`, `devices`.
 - **Colours:** `blue`, `orange`, `teal`, `purple`, `pink`, `green`, `amber`, `slate`, or `#RRGGBB`.
+- **Tray code (`short`):** two letters or digits, shown in capitals. If it is left out, the code of
+  the icon is used (`NB` for `laptop`, `PH` for `headphones`, ...). Give devices that share a glyph
+  their own code, for example `SC` and `1M` for two Bluetooth headsets.
 - **Matching.** A device is found by its endpoint `id` first. If that id is gone, the app looks for
   the same `name`, and then for a device with the same adapter name (the text in parentheses). So a
   USB device that comes back under a new id, or one that renames its endpoint, is still found. A
@@ -244,17 +267,21 @@ for: `C` default device, `M` default for media, `V` default communications devic
 - **Setting the default.** Windows has no public API for it. Like other switchers, audio-switcher
   calls the undocumented `IPolicyConfig::SetDefaultEndpoint`, once per selected role. The interface
   has been stable for years, but Microsoft could change it.
-- **Drawing.** There is no UI toolkit. The tray icons, the flyout and the Settings window are drawn
+- **Drawing.** There is no UI toolkit. The tray icon, the flyout and the Settings window are drawn
   with Direct2D and DirectWrite using Windows' own fonts (Segoe UI Variable and Segoe Fluent Icons),
-  so they match the system and scale with the DPI of every monitor.
+  so they match the system and scale with the DPI of every monitor. The two letters on the tray
+  icon come from a small built-in pixel font up to 27 pixels, where no vector font stays sharp, and
+  from Segoe UI Semibold on larger icons.
 - **Footprint.** On the author's machine the idle app uses no measurable CPU and about 12 MB of
   private memory. It is built with the C runtime linked statically, so it only needs DLLs that ship
   with Windows.
 
 ## Limitations
 
-- Tested on Windows 11. Windows 10 has not been tried, and the logic that keeps the tray icons
+- Tested on Windows 11. Windows 10 has not been tried, and the logic that keeps the tray icon
   visible is specific to Windows 11. x64 only.
+- The tray icon is small: each half holds two characters (letters A–Z and digits) and a thin volume
+  bar. The full name and the volume are in the tooltip and in the flyout.
 - Apps decide for themselves when to use a new default device. Many follow it at once, others only
   when they open the device the next time; a recording that is already running usually stays on the
   microphone it started with.
@@ -280,7 +307,7 @@ cargo clippy --all-targets -- -D warnings
 ```
 
 `audio-switcher.exe --demo` starts the app with made-up devices, so you can try the interface
-without touching your audio settings (it adds two extra icons to the taskbar while it runs).
+without touching your audio settings (it adds an extra icon to the taskbar while it runs).
 `tools\make-screenshots.ps1` renders the images in `docs\` offscreen from the same demo data.
 
 ## Releasing
@@ -289,7 +316,7 @@ Versions come from `Cargo.toml` and are shown in the app. To release:
 
 1. Raise `version` in `Cargo.toml` and add a section for it to `CHANGELOG.md`.
 2. Commit and push to `main`; wait for the CI run to succeed.
-3. Tag the commit (`git tag v0.2.0 && git push origin v0.2.0`).
+3. Tag the commit with that version (`git tag vX.Y.Z && git push origin vX.Y.Z`).
 
 The [release workflow](.github/workflows/release.yml) checks that the tag matches `Cargo.toml` and
 that the commit is on `main`, runs the tests, builds the exe, and publishes it with its SHA-256

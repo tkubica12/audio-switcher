@@ -25,7 +25,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::app::{flow_of_uid, pct, try_app, version, App, State};
+use crate::app::{pct, try_app, version, App, State};
 use crate::audio::Flow;
 use crate::gfx::{
     gfx, hex, render_offscreen, rgba, with_alpha, Align, Canvas, Rect, Shot, Surface,
@@ -55,10 +55,8 @@ const MARGIN: f32 = 12.0;
 
 const TIMER_WATCH: usize = 1;
 const TIMER_DRAG: usize = 2;
-const TIMER_CLOSE: usize = 3;
 const WATCH_MS: u32 = 200;
 const DRAG_MS: u32 = 70;
-const CLOSE_MS: u32 = 350;
 const WHEEL_STEP: f32 = 0.02;
 const REOPEN_GUARD: Duration = Duration::from_millis(350);
 const WATCH_GRACE: Duration = Duration::from_millis(600);
@@ -66,9 +64,9 @@ const WATCH_GRACE: Duration = Duration::from_millis(600);
 /// Where the user asked for the flyout.
 #[derive(Clone, Copy)]
 pub enum Anchor {
-    /// A click on one of our tray icons.
-    Icon { uid: u32, point: POINT },
-    /// No click to go by (second launch, error notice): next to the tray.
+    /// A mouse click on our tray icon at this screen position; its height says which half.
+    Icon { point: POINT },
+    /// No position to go by (key press, second launch, error notice): next to the tray.
     Auto,
 }
 
@@ -601,25 +599,21 @@ fn non_empty(r: &RECT) -> bool {
 
 fn compute_placement(app: &App, anchor: Anchor) -> Placement {
     let rect = match anchor {
-        Anchor::Icon { uid, point } => app.tray_rect(uid).filter(non_empty).unwrap_or(RECT {
+        Anchor::Icon { point } => app.tray_rect().filter(non_empty).unwrap_or(RECT {
             left: point.x - 8,
             top: point.y - 8,
             right: point.x + 8,
             bottom: point.y + 8,
         }),
-        Anchor::Auto => app
-            .tray_rect(1)
-            .filter(non_empty)
-            .or_else(|| app.tray_rect(2).filter(non_empty))
-            .unwrap_or_else(|| {
-                let g = sys::monitor_at(POINT { x: 0, y: 0 });
-                RECT {
-                    left: g.work.right - 2,
-                    top: g.work.bottom - 2,
-                    right: g.work.right,
-                    bottom: g.work.bottom,
-                }
-            }),
+        Anchor::Auto => app.tray_rect().filter(non_empty).unwrap_or_else(|| {
+            let g = sys::monitor_at(POINT { x: 0, y: 0 });
+            RECT {
+                left: g.work.right - 2,
+                top: g.work.bottom - 2,
+                right: g.work.right,
+                bottom: g.work.bottom,
+            }
+        }),
     };
     let cx = (rect.left + rect.right) / 2;
     let cy = (rect.top + rect.bottom) / 2;
@@ -811,7 +805,7 @@ pub fn show(anchor: Anchor) {
     app.refresh_theme();
     let place = compute_placement(&app, anchor);
     let opened_from = match anchor {
-        Anchor::Icon { uid, .. } => flow_of_uid(uid),
+        Anchor::Icon { point } => app.half_at(point),
         Anchor::Auto => None,
     };
     fly(|f| {
@@ -849,7 +843,6 @@ pub fn hide() {
     unsafe {
         let _ = KillTimer(Some(h), TIMER_WATCH);
         let _ = KillTimer(Some(h), TIMER_DRAG);
-        let _ = KillTimer(Some(h), TIMER_CLOSE);
         if GetCapture() == h {
             let _ = ReleaseCapture();
         }
@@ -1055,23 +1048,18 @@ fn activate(hit: Hit) {
             let Some((flow, id)) = row_id(hit) else {
                 return;
             };
-            let (is_current, calls_differ, close) = app.read(|s| {
+            let (is_current, calls_differ) = app.read(|s| {
                 (
                     s.current_device(flow).as_deref() == Some(id.as_str()),
                     s.view(flow).comms_note.is_some(),
-                    s.config.general.close_on_switch,
                 )
             });
             if is_current && !calls_differ {
                 return;
             }
+            // The flyout stays open so the volume can be adjusted right away; it closes when
+            // it loses focus.
             app.switch_to(flow, &id);
-            let switched = app.read(|s| s.current_device(flow).as_deref() == Some(id.as_str()));
-            if switched && close && is_visible() {
-                unsafe {
-                    SetTimer(Some(hwnd()), TIMER_CLOSE, CLOSE_MS, None);
-                }
-            }
         }
         Hit::Mute(..) => {
             if let Some((_, id)) = row_id(hit) {
@@ -1220,12 +1208,6 @@ fn on_timer(hwnd: HWND, id: usize) {
             }
         }
         TIMER_DRAG => flush_drag(false),
-        TIMER_CLOSE => {
-            unsafe {
-                let _ = KillTimer(Some(hwnd), TIMER_CLOSE);
-            }
-            hide();
-        }
         _ => {}
     }
 }

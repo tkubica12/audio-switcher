@@ -20,12 +20,9 @@ roles = ["console", "multimedia", "communications"]
 # Also offer devices that Windows reports as "not present" in the Settings window.
 show_not_present = false
 
-# Windows 11 hides new tray icons in the overflow menu; this asks it to show both of them next
-# to the clock. Applied when the app starts.
+# Windows 11 hides new tray icons in the overflow menu; this asks it to show the icon next to
+# the clock. Applied when the app starts.
 promote_tray_icons = true
-
-# Hide the flyout right after a device was picked in it.
-close_on_switch = true
 
 # Outputs and inputs, in the order they are shown in the flyout and in the tray menu.
 # Only the devices listed here are offered. A device is matched by `id` first and by `name`
@@ -33,6 +30,12 @@ close_on_switch = true
 # A device that is not connected stays in the list, greyed out.
 #
 #   alias  optional  What to show instead of the Windows name.
+#   short  optional  The one or two letters or digits that stand for the device on the tray icon
+#                    (the top half shows the input, the bottom half the output). Left out: the
+#                    code of the icon, such as NB for laptop, SP for speaker, PH for headphones,
+#                    HS for headset, EB for earbuds, MI for microphone and CM for webcam.
+#                    Give two devices that share a glyph their own codes, for example SC and 1M
+#                    for two pairs of headphones.
 #   icon   optional  laptop, speaker, headphones, headset, earbuds, microphone, webcam,
 #                    monitor, usb, bluetooth, car, home, projector or devices.
 #                    Left out: chosen from the name.
@@ -51,6 +54,7 @@ color = "blue"
 id = "{0.0.0.00000000}.{00000000-0000-0000-0000-000000000002}"
 name = "Speakers (Example Network Speaker)"
 alias = "Living room"
+short = "ST"
 icon = "speaker"
 color = "purple"
 
@@ -58,6 +62,7 @@ color = "purple"
 id = "{0.0.0.00000000}.{00000000-0000-0000-0000-000000000003}"
 name = "Headphones (Example Buds)"
 alias = "Buds"
+short = "BU"
 icon = "earbuds"
 color = "orange"
 
@@ -65,6 +70,7 @@ color = "orange"
 id = "{0.0.0.00000000}.{00000000-0000-0000-0000-000000000004}"
 name = "Headphones (Example Over-ear)"
 alias = "Over-ear"
+short = "OE"
 icon = "headphones"
 color = "teal"
 
@@ -72,6 +78,7 @@ color = "teal"
 id = "{0.0.1.00000000}.{00000000-0000-0000-0000-000000000011}"
 name = "Headset (Example Buds)"
 alias = "Buds"
+short = "BU"
 icon = "earbuds"
 color = "orange"
 
@@ -79,6 +86,7 @@ color = "orange"
 id = "{0.0.1.00000000}.{00000000-0000-0000-0000-000000000012}"
 name = "Headset (Example Over-ear)"
 alias = "Over-ear"
+short = "OE"
 icon = "headset"
 color = "teal"
 

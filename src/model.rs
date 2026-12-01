@@ -25,6 +25,8 @@ pub struct Slot {
     pub name: String,
     pub icon: &'static IconKind,
     pub color: Rgb,
+    /// The two characters the tray icon shows for this device.
+    pub code: String,
     pub volume: Option<Volume>,
 }
 
@@ -119,6 +121,7 @@ fn make_slot(
     let volume = endpoint
         .filter(|e| e.state.is_active())
         .and_then(|e| snap.volume(&e.id));
+    let code = icons::tray_code(cfg.map(|c| c.short.as_str()).unwrap_or_default(), icon);
     Slot {
         cfg_index: index,
         id: endpoint.map(|e| e.id.clone()),
@@ -131,6 +134,7 @@ fn make_slot(
         name: name.to_string(),
         icon,
         color,
+        code,
         volume,
     }
 }
@@ -389,6 +393,30 @@ mod tests {
         assert!(view.extra.is_none());
         assert!(view.is_current(&view.slots[0]));
         assert_eq!(view.current().map(|s| s.label.as_str()), Some("Desk"));
+    }
+
+    #[test]
+    fn tray_code_is_the_users_own_or_the_glyphs() {
+        let mut s = snap(vec![
+            ep("a", "Headphones (Acme)", Flow::Render, DevState::Active),
+            ep("b", "Headphones (Beta)", Flow::Render, DevState::Active),
+            ep("c", "Speakers (Gamma)", Flow::Render, DevState::Active),
+        ]);
+        s.defaults.insert((Flow::Render, Role::Console), "c".into());
+        let config = Config {
+            outputs: vec![
+                DeviceCfg {
+                    short: "sc".into(),
+                    ..cfg("a", "Headphones (Acme)")
+                },
+                cfg("b", "Headphones (Beta)"),
+            ],
+            ..Config::default()
+        };
+        let view = build_view(Flow::Render, &config, &s);
+        assert_eq!(view.slots[0].code, "SC");
+        assert_eq!(view.slots[1].code, "PH");
+        assert_eq!(view.extra.as_ref().map(|s| s.code.as_str()), Some("SP"));
     }
 
     #[test]

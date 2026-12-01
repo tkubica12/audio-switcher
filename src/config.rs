@@ -23,6 +23,10 @@ pub struct DeviceCfg {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub alias: String,
+    /// The one or two characters shown for the device in the tray icon; empty means automatic
+    /// (chosen from the icon).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub short: String,
     /// One of the keys in `icons::ICONS`; empty means automatic.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub icon: String,
@@ -38,10 +42,8 @@ pub struct General {
     pub roles: Vec<String>,
     /// Also offer endpoints that Windows reports as "not present" in Settings.
     pub show_not_present: bool,
-    /// Ask Windows 11 to keep both tray icons visible on the taskbar.
+    /// Ask Windows 11 to keep the tray icon visible on the taskbar.
     pub promote_tray_icons: bool,
-    /// Hide the flyout right after a device was picked in it.
-    pub close_on_switch: bool,
 }
 
 impl Default for General {
@@ -50,7 +52,6 @@ impl Default for General {
             roles: Role::ALL.iter().map(|r| r.key().to_string()).collect(),
             show_not_present: false,
             promote_tray_icons: true,
-            close_on_switch: true,
         }
     }
 }
@@ -202,6 +203,7 @@ mod tests {
         let mut config = Config::default();
         config.outputs.push(device("a", "Speakers (Acme)", "Desk"));
         config.outputs.push(DeviceCfg {
+            short: "SC".into(),
             icon: "earbuds".into(),
             color: "#112233".into(),
             ..device("b", "Headphones (Acme Buds)", "")
@@ -226,6 +228,14 @@ mod tests {
     }
 
     #[test]
+    fn options_removed_in_later_versions_are_ignored() {
+        let config = parse("[general]\nclose_on_switch = true\nshow_not_present = true\n").unwrap();
+        assert!(config.general.show_not_present);
+        let saved = toml::to_string(&config).unwrap();
+        assert!(!saved.contains("close_on_switch"), "{saved}");
+    }
+
+    #[test]
     fn roles_fall_back_to_all() {
         let mut config = Config::default();
         config.general.roles = vec!["bogus".into()];
@@ -247,6 +257,12 @@ mod tests {
         assert_eq!((config.outputs.len(), config.inputs.len()), (4, 4));
         for d in config.outputs.iter().chain(&config.inputs) {
             assert!(!d.id.is_empty() && !d.name.is_empty());
+            assert_eq!(
+                crate::icons::normalize_short(&d.short),
+                d.short,
+                "tray code {}",
+                d.short
+            );
             assert!(
                 crate::icons::icon_by_key(&d.icon).is_some(),
                 "icon {}",
