@@ -48,14 +48,18 @@ list of *your* devices, and you are done. Volume and mute sit in the same place.
   button. The mouse wheel, the arrow keys and a middle click on a half of the tray icon work too.
 - **Only what you care about.** In Settings you tick the devices to offer, rename them, restyle them,
   give them a tray code and put them in order. Everything else stays out of the way.
+- **An equalizer per output.** Give your headphones more bass and leave the laptop speakers flat: a
+  10-band equalizer with presets, remembered per device and applied by the free
+  [Equalizer APO](#equalizer) whenever audio plays through that device. Optional; nothing changes
+  until you turn it on.
 - **Devices that are not connected stay in the list.** A Bluetooth headset that is switched off is
   shown greyed out and becomes selectable the moment it connects. Nothing silently falls back to a
   device you did not choose.
 - **Always correct.** When Windows switches on its own (a headset connects), when another app changes
   the default, or when you use the keyboard volume keys, the icons follow at once. The app listens
   to Core Audio notifications; it does not poll.
-- **Small and quiet.** One executable of under 1 MB: no installer, no runtime, no admin rights.
-  Light and dark themes, per-monitor DPI.
+- **Small and quiet.** One executable of under 1 MB: no installer, no runtime, no admin rights (only
+  the optional Equalizer APO needs them to install). Light and dark themes, per-monitor DPI.
 - **Versioned.** The version is shown in the flyout, in the tray menu, in Settings and in the file
   properties of the exe. Releases are built by GitHub Actions from a tag.
 
@@ -113,7 +117,7 @@ SmartScreen warning; the install script downloads with PowerShell, which does no
 | Action | Result |
 | --- | --- |
 | Left click | Opens the flyout (click again to close it). |
-| Right click | Opens the menu: the outputs and the inputs as radio items, Settings, Start with Windows, Windows sound settings, About, Exit. |
+| Right click | Opens the menu: the outputs and the inputs as radio items, Settings, Equalizer, Start with Windows, Windows sound settings, About, Exit. |
 | Middle click | Mutes or unmutes the device of the half you click: the top half is the input, the bottom half the output. |
 | Hover | Shows, for example, `Input: Laptop — 72%` and `Output: Headphones — 42%` on two lines. If the communications default is a different device, a third line says `Output for calls: ...` (when it fits into the 127 characters Windows allows). |
 
@@ -144,6 +148,9 @@ second one is removed the first time 0.2.0 starts.
   flyout never hides what is in use.
 - The current device of each section has a slider and a mute button (the speaker icon next to the
   slider). Devices that are not connected are greyed out and cannot be selected.
+- When [Equalizer APO](#equalizer) is installed, the current output also has an equalizer button
+  (top right, blue while its equalizer is on). It opens the Equalizer tab of Settings for that
+  device.
 - If the communications default differs from the current device, a click on the current device sets
   all the roles to it.
 - Keyboard: <kbd>↑</kbd> <kbd>↓</kbd> or <kbd>Tab</kbd> move the focus, <kbd>Enter</kbd> or
@@ -186,8 +193,51 @@ Open them from the flyout footer or from the tray menu.
 - **General.** Choose the roles that are switched together, *Start with Windows*, and whether the
   app asks Windows to keep its icon next to the clock. The *About* section shows the version and
   opens the config file or folder.
+- **Equalizer.** An equalizer for each output; see [below](#equalizer).
 
 Changes are saved immediately.
+
+### Equalizer
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/settings-equalizer-dark.png">
+    <img alt="Settings: the equalizer of one output with presets and ten band sliders" src="docs/settings-equalizer-light.png" width="300">
+  </picture>
+</p>
+
+Every output can have its own equalizer: for example more bass on Bluetooth headphones, a flat
+laptop speaker and nothing on a streaming speaker that has its own sound settings. Open it from the
+equalizer button of the current output in the flyout, from *Equalizer…* in the tray menu, or from
+the Equalizer tab of Settings.
+
+- Pick the output at the top, then a preset (*Flat*, *Bass boost*, *Treble boost*, *Vocal*,
+  *Loudness*) or drag the ten bands (31 Hz to 16 kHz, ±12 dB in 0.5 dB steps). Moving a band or
+  choosing a preset turns the equalizer of that device on; the switch turns it off without losing
+  the bands. The change is heard within a fraction of a second.
+- The equalizer follows the device, not the app: it applies to everything that plays through it,
+  and it is active whenever the device is, even when audio-switcher is not running.
+- A boost never makes anything louder than before: the app lowers the overall level (preamp) by the
+  largest boost, so the music cannot clip. Turn the volume up if it sounds quieter.
+
+**Setup.** Windows has no equalizer of its own, so audio-switcher uses
+[Equalizer APO](https://sourceforge.net/projects/equalizerapo/), a free, open-source audio
+effect that runs inside the Windows audio engine. Install it once (administrator rights needed):
+
+1. Download and run the installer from the Equalizer APO page (*Download Equalizer APO* on the
+   Equalizer tab opens it).
+2. In its *Device Selector* (also on the Equalizer tab), tick the outputs you want to equalize, for
+   example the laptop speakers and the Bluetooth headphones. Bluetooth headphones must be connected
+   to appear there.
+3. Restart Windows.
+
+The Equalizer tab then shows *Applied by Equalizer APO* for each device you ticked, or what is
+missing (*Tick it in the Device Selector, then restart Windows*, *Audio enhancements are off for
+this device in Windows*). audio-switcher
+writes its settings to `audio-switcher.txt` in the Equalizer APO `config` folder and adds one
+`Include:` line, marked as its own, to `config.txt`. Everything else in `config.txt` stays yours,
+and the Equalizer APO editor keeps working. Equalizer APO is a separate program: uninstall it from
+*Windows Settings → Apps*; audio-switcher does not touch it otherwise.
 
 ## Configuration
 
@@ -219,6 +269,10 @@ short = "NB"          # optional: two letters or digits on the tray icon
 icon = "laptop"       # optional: chosen from the name when left out
 color = "blue"        # optional: chosen from the name when left out
 
+[output.eq]           # optional: the equalizer of this output
+enabled = true
+bands = [6, 5, 4, 2, 0, 0, 0, 0, 0, 0]  # dB at 31, 62, 125, 250, 500 Hz, 1, 2, 4, 8, 16 kHz
+
 [[input]]
 id = "{0.0.1.00000000}.{00000000-0000-0000-0000-000000000014}"
 name = "Microphone Array (Example High Definition Audio)"
@@ -233,6 +287,9 @@ color = "blue"
 - **Tray code (`short`):** two letters or digits, shown in capitals. If it is left out, the code of
   the icon is used (`NB` for `laptop`, `PH` for `headphones`, ...). Give devices that share a glyph
   their own code, for example `SC` and `1M` for two Bluetooth headsets.
+- **Equalizer (`[output.eq]`):** `bands` are ten gains in dB from −12 to 12, for 31 Hz up to 16 kHz;
+  missing values count as 0. `enabled = false` keeps the bands but switches the equalizer off. Only
+  outputs have one.
 - **Matching.** A device is found by its endpoint `id` first. If that id is gone, the app looks for
   the same `name`, and then for a device with the same adapter name (the text in parentheses). So a
   USB device that comes back under a new id, or one that renames its endpoint, is still found. A
@@ -267,6 +324,11 @@ for: `C` default device, `M` default for media, `V` default communications devic
 - **Setting the default.** Windows has no public API for it. Like other switchers, audio-switcher
   calls the undocumented `IPolicyConfig::SetDefaultEndpoint`, once per selected role. The interface
   has been stable for years, but Microsoft could change it.
+- **Equalizer.** The app does not process audio itself. It writes one `Device:` section with a
+  `Preamp` and a `GraphicEQ` line per equalized output to `audio-switcher.txt` in the Equalizer APO
+  `config` folder; Equalizer APO, loaded by the Windows audio engine for the devices ticked in its
+  Device Selector, notices the change and applies it. Whether a device is ready is read from its
+  effect registration under `HKLM\...\MMDevices\Audio\Render`.
 - **Drawing.** There is no UI toolkit. The tray icon, the flyout and the Settings window are drawn
   with Direct2D and DirectWrite using Windows' own fonts (Segoe UI Variable and Segoe Fluent Icons),
   so they match the system and scale with the DPI of every monitor. The two letters on the tray
@@ -289,6 +351,11 @@ for: `C` default device, `M` default for media, `V` default communications devic
   have one (some digital outputs) has no slider.
 - Only the current device of each flow has a slider. Switch first, then adjust (or use the keys and
   the wheel on any row).
+- The equalizer needs Equalizer APO, ticked for the device in its Device Selector, audio
+  enhancements on for the device, and a restart after the first setup. Apps that use exclusive
+  mode or ASIO bypass it. Some devices with their own effects (some laptop speakers, some USB
+  headsets) may need the *Troubleshooting options* of the Device Selector. A device that pipes audio
+  elsewhere over the network may not be equalized at all.
 - The config file does not keep comments that you write into it by hand.
 - The exe is not code-signed.
 

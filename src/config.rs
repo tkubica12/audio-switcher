@@ -33,6 +33,26 @@ pub struct DeviceCfg {
     /// Palette name or `#RRGGBB`; empty means automatic.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub color: String,
+    /// Per-output equalizer, applied through Equalizer APO.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eq: Option<EqCfg>,
+}
+
+/// Ten-band graphic equalizer for one output; gains in dB at `eq::BANDS`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct EqCfg {
+    pub enabled: bool,
+    pub bands: Vec<f32>,
+}
+
+impl Default for EqCfg {
+    fn default() -> Self {
+        EqCfg {
+            enabled: true,
+            bands: vec![0.0; 10],
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -208,6 +228,13 @@ mod tests {
             color: "#112233".into(),
             ..device("b", "Headphones (Acme Buds)", "")
         });
+        config.outputs.push(DeviceCfg {
+            eq: Some(EqCfg {
+                enabled: true,
+                bands: vec![6.0, 4.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.5, -3.0],
+            }),
+            ..device("d", "Headphones (Other)", "")
+        });
         config.inputs.push(device("c", "Microphone (Acme)", "Mic"));
         config.general.show_not_present = true;
         let text = toml::to_string(&config).unwrap();
@@ -215,6 +242,7 @@ mod tests {
             text.contains("[[output]]") && text.contains("[[input]]"),
             "{text}"
         );
+        assert!(text.contains("[output.eq]"), "{text}");
         assert_eq!(parse(&text).unwrap(), config);
     }
 
@@ -255,6 +283,10 @@ mod tests {
         assert_eq!(config.version, CONFIG_VERSION);
         assert_eq!(config.roles(), Role::ALL.to_vec());
         assert_eq!((config.outputs.len(), config.inputs.len()), (4, 4));
+        let eq = config.outputs[2].eq.as_ref().expect("example equalizer");
+        assert!(eq.enabled);
+        assert_eq!(eq.bands[..4], [6.0, 5.0, 4.0, 2.0]);
+        assert_eq!(config.outputs.iter().filter(|d| d.eq.is_some()).count(), 1);
         for d in config.outputs.iter().chain(&config.inputs) {
             assert!(!d.id.is_empty() && !d.name.is_empty());
             assert_eq!(

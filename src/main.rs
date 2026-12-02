@@ -4,6 +4,7 @@ mod app;
 mod audio;
 mod cli;
 mod config;
+mod eq;
 mod flyout;
 mod gfx;
 mod icons;

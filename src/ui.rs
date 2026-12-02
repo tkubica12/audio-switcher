@@ -23,6 +23,7 @@ pub const G_EDIT: char = '\u{E70F}';
 pub const G_OPEN: char = '\u{E8A7}';
 pub const G_FOLDER: char = '\u{E838}';
 pub const G_LINK: char = '\u{E71B}';
+pub const G_EQ: char = '\u{E9E9}';
 
 /// Pointer state of a widget.
 #[derive(Clone, Copy, Default)]
@@ -88,6 +89,37 @@ pub fn slider(c: &Canvas, t: &Theme, r: Rect, value: f32, active: bool, muted: b
 pub fn slider_value_at(r: Rect, x: f32) -> f32 {
     let (x0, x1) = (r.x + THUMB_R, r.right() - THUMB_R);
     (((x - x0) / (x1 - x0)).clamp(0.0, 1.0) * 100.0).round() / 100.0
+}
+
+/// Vertical slider centred on zero; `value` is -1 (bottom) ..= 1 (top) and the fill runs
+/// from the centre line to the thumb.
+pub fn vslider(c: &Canvas, t: &Theme, r: Rect, value: f32, active: bool, disabled: bool) {
+    let v = value.clamp(-1.0, 1.0);
+    let (y0, y1) = (r.y + THUMB_R, r.bottom() - THUMB_R);
+    let cx = r.cx();
+    c.fill_round(Rect::new(cx - 2.0, y0, 4.0, y1 - y0), 2.0, t.track);
+    let mid = (y0 + y1) / 2.0;
+    c.fill_rect(Rect::new(cx - 7.0, mid - 0.5, 14.0, 1.0), t.text_dim);
+    let y = mid - (y1 - y0) / 2.0 * v;
+    let fill = if disabled { t.text_dim } else { t.accent };
+    if (y - mid).abs() > 0.5 {
+        let (top, bottom) = if y < mid { (y, mid) } else { (mid, y) };
+        c.fill_round(Rect::new(cx - 2.0, top, 4.0, bottom - top), 2.0, fill);
+    }
+    let ring = if t.dark {
+        rgba(0x45, 0x45, 0x45, 1.0)
+    } else {
+        rgba(255, 255, 255, 1.0)
+    };
+    c.fill_circle(cx, y, THUMB_R, ring);
+    c.stroke_circle(cx, y, THUMB_R - 0.5, 1.0, t.stroke);
+    c.fill_circle(cx, y, if active { 7.0 } else { 6.0 }, fill);
+}
+
+/// [`vslider`] value (-1..=1) for a pointer at `y`.
+pub fn vslider_value_at(r: Rect, y: f32) -> f32 {
+    let (y0, y1) = (r.y + THUMB_R, r.bottom() - THUMB_R);
+    1.0 - 2.0 * ((y - y0) / (y1 - y0)).clamp(0.0, 1.0)
 }
 
 /// 20 DIP check box.

@@ -42,6 +42,15 @@ promote_tray_icons = true
 #   color  optional  blue, orange, teal, purple, pink, green, amber, slate or "#RRGGBB".
 #                    Left out: chosen from the name. Use different colours for devices
 #                    that share a glyph so that they can be told apart in the tray.
+#
+# Outputs can also have an equalizer, in an [output.eq] table right after the device. It needs
+# Equalizer APO (https://sourceforge.net/projects/equalizerapo/) with the device ticked in its
+# Device Selector; see the README. Without the table the device is not equalized.
+#
+#   enabled  true or false. false keeps the bands but switches the equalizer off.
+#   bands    Ten gains in dB, from -12 to 12, at 31, 62, 125, 250 and 500 Hz and 1, 2, 4, 8 and
+#            16 kHz. Missing values count as 0. The app lowers the overall level by the largest
+#            boost, so the equalizer never makes anything louder.
 
 [[output]]
 id = "{0.0.0.00000000}.{00000000-0000-0000-0000-000000000001}"
@@ -65,6 +74,10 @@ alias = "Buds"
 short = "BU"
 icon = "earbuds"
 color = "orange"
+
+[output.eq]
+enabled = true
+bands = [6, 5, 4, 2, 0, 0, 0, 0, 0, 0]
 
 [[output]]
 id = "{0.0.0.00000000}.{00000000-0000-0000-0000-000000000004}"

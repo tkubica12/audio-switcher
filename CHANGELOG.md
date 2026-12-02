@@ -4,6 +4,23 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-02
+
+### Added
+- **An equalizer per output.** Every output can have its own 10-band graphic equalizer (31 Hz to
+  16 kHz, ±12 dB) with the presets *Flat*, *Bass boost*, *Treble boost*, *Vocal* and *Loudness*,
+  for example more bass on Bluetooth headphones and a flat laptop speaker. It is set on the new
+  **Equalizer** tab of Settings, opened also from *Equalizer…* in the tray menu and from a button on
+  the current output in the flyout. The settings are stored per device in `config.toml`
+  (`[output.eq]`).
+- The audio processing is done by the free [Equalizer APO](https://sourceforge.net/projects/equalizerapo/),
+  which has to be installed separately. audio-switcher writes `audio-switcher.txt` to its `config`
+  folder and adds one marked `Include:` line to `config.txt`; nothing is written until an equalizer
+  is turned on. The Equalizer tab shows for each device whether Equalizer APO applies it, and opens
+  the download page, the Device Selector and the Equalizer APO editor.
+- A boost never raises the level: the app lowers the overall level by the largest boost, so the
+  sound cannot clip.
+
 ## [0.2.0] - 2026-12-01
 
 ### Changed

@@ -40,9 +40,10 @@ pub fn write_all(dir: &Path) -> Result<Vec<String>, String> {
             ("inputs", Tab::Inputs, None),
             ("general", Tab::General, None),
             ("picker", Tab::Outputs, Some(1)),
+            ("equalizer", Tab::Equalizer, Some(2)),
         ];
-        for (stem, tab, picker) in pages {
-            let page = settings::render(&st, tab, DPI, picker).ok_or("cannot render settings")?;
+        for (stem, tab, device) in pages {
+            let page = settings::render(&st, tab, DPI, device).ok_or("cannot render settings")?;
             let window = titled(&page, dark).ok_or("cannot render the title bar")?;
             save(
                 &frame(&window, dark),

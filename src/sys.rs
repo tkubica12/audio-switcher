@@ -100,11 +100,20 @@ pub fn monitor_at(pt: POINT) -> MonitorGeom {
 
 /// Opens a URL, folder or file with the shell's default handler.
 pub fn shell_open(target: &str) {
+    shell_execute(w!("open"), target);
+}
+
+/// Starts a program elevated; Windows asks for consent first.
+pub fn shell_run_as_admin(target: &str) {
+    shell_execute(w!("runas"), target);
+}
+
+fn shell_execute(verb: PCWSTR, target: &str) {
     let t = wide(target);
     unsafe {
         ShellExecuteW(
             None,
-            w!("open"),
+            verb,
             pcwstr(&t),
             PCWSTR::null(),
             PCWSTR::null(),

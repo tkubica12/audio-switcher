@@ -22,6 +22,7 @@ use crate::audio::fake::Fake;
 use crate::audio::wasapi::Wasapi;
 use crate::audio::{Backend, Flow, Snapshot, Volume, DIRTY_ALL, DIRTY_DEFAULTS, DIRTY_VOLUME};
 use crate::config::{self, Config, DeviceCfg};
+use crate::eq;
 use crate::flyout::{self, Anchor};
 use crate::model::{self, FlowView};
 use crate::settings::{self, Tab};
@@ -39,6 +40,8 @@ const TIMER_THEME: usize = 2;
 const TIMER_TRAY: usize = 3;
 const TIMER_PROMOTE: usize = 4;
 const TIMER_NOTICE: usize = 5;
+const TIMER_EQ: usize = 6;
+const TIMER_SAVE: usize = 7;
 
 const NIN_SELECT: u32 = 0x400;
 const NIN_KEYSELECT: u32 = 0x401;
@@ -53,6 +56,7 @@ const CMD_AUTOSTART: u32 = 101;
 const CMD_SOUND: u32 = 102;
 const CMD_ABOUT: u32 = 103;
 const CMD_EXIT: u32 = 104;
+const CMD_EQ: u32 = 105;
 const CMD_OUTPUT: u32 = 1000;
 const CMD_INPUT: u32 = 2000;
 
@@ -87,6 +91,7 @@ pub struct State {
     pub theme: Theme,
     pub warning: Option<String>,
     pub notice: Option<(String, Instant)>,
+    pub eq: eq::Probe,
 }
 
 impl State {
@@ -118,6 +123,40 @@ impl State {
         }
         self.warning.clone()
     }
+
+    /// The endpoint id a configured output stands for, connected or not.
+    pub fn output_id(&self, index: usize) -> Option<String> {
+        let slot = self.views[fi(Flow::Render)]
+            .slots
+            .iter()
+            .find(|s| s.cfg_index == Some(index));
+        slot.and_then(|s| s.id.clone())
+            .or_else(|| self.config.outputs.get(index).map(|c| c.id.clone()))
+            .filter(|id| !id.is_empty())
+    }
+
+    /// Equalizer APO sections for every output with an active equalizer.
+    fn eq_entries(&self) -> Vec<eq::Entry> {
+        let slots = &self.views[fi(Flow::Render)].slots;
+        self.config
+            .outputs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, cfg)| {
+                let gains = eq::active(cfg.eq.as_ref())?;
+                let id = self.output_id(i)?;
+                let name = slots
+                    .iter()
+                    .find(|s| s.cfg_index == Some(i))
+                    .map_or(cfg.name.as_str(), |s| s.name.as_str());
+                Some(eq::Entry {
+                    label: name.to_string(),
+                    guid: eq::guid_of(&id).to_string(),
+                    gains,
+                })
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -143,6 +182,10 @@ pub struct App {
     promote_tries: Cell<u32>,
     refreshing: Cell<bool>,
     deferred: Cell<u32>,
+    /// What was last written to Equalizer APO's configuration.
+    last_eq: RefCell<Option<String>>,
+    /// The configuration changed without being saved yet (a slider is being dragged).
+    pending_save: Cell<bool>,
 }
 
 thread_local! {
@@ -209,9 +252,94 @@ impl App {
                 st.views[fi(flow)] = model::build_view(flow, &st.config, &st.snapshot);
             }
         }
+        self.schedule_eq();
         self.sync_tray();
         flyout::on_change();
         settings::on_change();
+    }
+
+    // ---- equalizer ----------------------------------------------------------------------------
+
+    /// Re-reads whether Equalizer APO is installed and enabled for the configured outputs.
+    pub fn refresh_eq_probe(&self) {
+        if self.demo {
+            return;
+        }
+        let ids: Vec<String> = self.read(|st| {
+            (0..st.config.outputs.len())
+                .filter_map(|i| st.output_id(i))
+                .collect()
+        });
+        let mut probe = eq::Probe::scan(ids.iter().map(String::as_str));
+        let changed = {
+            let mut st = self.st.borrow_mut();
+            if probe.install == st.eq.install {
+                probe.error = st.eq.error.take();
+            } else {
+                // Freshly installed or moved: write the files again.
+                *self.last_eq.borrow_mut() = None;
+            }
+            let changed = st.eq != probe;
+            st.eq = probe;
+            changed
+        };
+        self.schedule_eq();
+        if changed {
+            flyout::on_change();
+            settings::on_change();
+        }
+    }
+
+    /// Equalizer APO and the file content it should have, when there is anything to write.
+    fn eq_target(&self) -> Option<(eq::Install, String)> {
+        if self.demo {
+            return None;
+        }
+        self.read(|st| {
+            let install = st.eq.install.clone()?;
+            let used = st.config.outputs.iter().any(|d| d.eq.is_some());
+            if !used && self.last_eq.borrow().is_none() && !install.our_file().exists() {
+                return None;
+            }
+            Some((install, eq::render(&st.eq_entries())))
+        })
+    }
+
+    fn schedule_eq(&self) {
+        let Some((_, content)) = self.eq_target() else {
+            return;
+        };
+        if self.last_eq.borrow().as_deref() != Some(content.as_str()) {
+            self.set_timer(TIMER_EQ, 150);
+        }
+    }
+
+    fn write_eq(&self) {
+        self.kill_timer(TIMER_EQ);
+        let Some((install, content)) = self.eq_target() else {
+            return;
+        };
+        if self.last_eq.borrow().as_deref() == Some(content.as_str()) {
+            return;
+        }
+        let result = eq::apply(&install, &content);
+        *self.last_eq.borrow_mut() = Some(content);
+        let error = result.err().map(|e| {
+            crate::trace!("could not write the equalizer configuration: {e}");
+            format!("Could not write the equalizer configuration: {e}")
+        });
+        let changed = {
+            let mut st = self.st.borrow_mut();
+            let changed = st.eq.error != error;
+            st.eq.error = error.clone();
+            changed
+        };
+        if let Some(e) = error {
+            self.notice(e);
+        }
+        if changed {
+            settings::on_change();
+        }
     }
 
     /// Makes `id` the default device of its flow for the configured roles.
@@ -301,10 +429,29 @@ impl App {
         self.rebuild();
     }
 
+    /// Like `update_config`, but saves a moment later: for changes made while dragging.
+    pub fn update_config_live(&self, f: impl FnOnce(&mut Config)) {
+        f(&mut self.st.borrow_mut().config);
+        self.pending_save.set(true);
+        self.set_timer(TIMER_SAVE, 800);
+        self.rebuild();
+    }
+
+    /// Saves a change made by `update_config_live` now.
+    pub fn flush_config(&self) {
+        if self.pending_save.replace(false) {
+            self.kill_timer(TIMER_SAVE);
+            self.update_config(|_| {});
+        }
+    }
+
     /// Picks up edits made to the config file with a text editor.
     pub fn reload_config_if_changed(&self) {
         let (path, known) = self.read(|s| (s.config_path.clone(), s.config_mtime));
         let Some(path) = path else { return };
+        if self.pending_save.get() {
+            return;
+        }
         let now = config::modified(&path);
         if now == known {
             return;
@@ -520,6 +667,7 @@ impl App {
             add_group(menu, Flow::Capture.title(), &model.inputs);
             add_separator(menu);
             add_item(menu, CMD_SETTINGS, "Settings\u{2026}", MENU_ITEM_FLAGS(0));
+            add_item(menu, CMD_EQ, "Equalizer\u{2026}", MENU_ITEM_FLAGS(0));
             let auto = if model.autostart {
                 MF_CHECKED
             } else {
@@ -563,6 +711,7 @@ impl App {
         match cmd {
             0 => {}
             CMD_SETTINGS => settings::open(Tab::Outputs),
+            CMD_EQ => settings::open_equalizer(None),
             CMD_AUTOSTART => self.toggle_autostart(),
             CMD_SOUND => sys::shell_open("ms-settings:sound"),
             CMD_ABOUT => settings::open(Tab::General),
@@ -616,11 +765,15 @@ impl App {
                 self.st.borrow_mut().notice = None;
                 flyout::on_change();
             }
+            TIMER_EQ => self.write_eq(),
+            TIMER_SAVE => self.flush_config(),
             _ => {}
         }
     }
 
     fn shutdown(&self) {
+        self.flush_config();
+        self.write_eq();
         self.kill_timer(TIMER_TRAY);
         let mut t = self.tray.borrow_mut();
         if t.added {
@@ -842,8 +995,9 @@ fn demo_config() -> Config {
         short: short.into(),
         icon: icon.into(),
         color: color.into(),
+        eq: None,
     };
-    Config {
+    let mut config = Config {
         outputs: vec![
             dev(
                 "demo-out-laptop",
@@ -913,7 +1067,12 @@ fn demo_config() -> Config {
             ),
         ],
         ..Config::default()
-    }
+    };
+    config.outputs[2].eq = Some(config::EqCfg {
+        enabled: true,
+        bands: eq::PRESETS[1].gains.to_vec(),
+    });
+    config
 }
 
 /// Demo data without windows or tray icons, for documentation screenshots.
@@ -924,6 +1083,7 @@ pub fn demo_state(dark: bool) -> State {
         model::build_view(Flow::Render, &config, &snapshot),
         model::build_view(Flow::Capture, &config, &snapshot),
     ];
+    let eq = eq::Probe::demo(config.outputs.iter().map(|d| d.id.as_str()));
     State {
         config,
         config_path: None,
@@ -933,6 +1093,7 @@ pub fn demo_state(dark: bool) -> State {
         theme: Theme::for_mode(dark),
         warning: None,
         notice: None,
+        eq,
     }
 }
 
@@ -1068,6 +1229,11 @@ fn run_inner(opts: &Options) -> i32 {
     ];
     let theme = Theme::current();
     sys::set_menu_theme(theme.dark);
+    let eq = if opts.demo {
+        eq::Probe::demo(config.outputs.iter().map(|d| d.id.as_str()))
+    } else {
+        eq::Probe::default()
+    };
 
     let app = Rc::new(App {
         hwnd,
@@ -1082,6 +1248,7 @@ fn run_inner(opts: &Options) -> i32 {
             theme,
             warning,
             notice: None,
+            eq,
         }),
         tray: RefCell::new(TrayIcon {
             added: false,
@@ -1092,11 +1259,14 @@ fn run_inner(opts: &Options) -> i32 {
         promote_tries: Cell::new(0),
         refreshing: Cell::new(false),
         deferred: Cell::new(0),
+        last_eq: RefCell::new(None),
+        pending_save: Cell::new(false),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
     flyout::create(hwnd);
     app.rebuild();
+    app.refresh_eq_probe();
     app.schedule_promotion();
     if !opts.demo {
         forget_second_icon();

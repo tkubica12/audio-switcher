@@ -27,6 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::app::{pct, try_app, version, App, State};
 use crate::audio::Flow;
+use crate::eq;
 use crate::gfx::{
     gfx, hex, render_offscreen, rgba, with_alpha, Align, Canvas, Rect, Shot, Surface,
 };
@@ -35,7 +36,8 @@ use crate::settings::{self, Tab};
 use crate::sys;
 use crate::theme::Theme;
 use crate::ui::{
-    self, Touch, FONT_BODY, FONT_SMALL, FONT_SMALL_BOLD, FONT_TITLE, G_MUTE, G_SETTINGS, G_VOLUME,
+    self, Touch, FONT_BODY, FONT_SMALL, FONT_SMALL_BOLD, FONT_TITLE, G_EQ, G_MUTE, G_SETTINGS,
+    G_VOLUME,
 };
 
 const CLASS: &str = "AudioSwitcherFlyout";
@@ -76,6 +78,8 @@ enum Hit {
     Row(Flow, usize),
     Slider(Flow, usize),
     Mute(Flow, usize),
+    /// The equalizer of the output with this config index.
+    Eq(usize),
     Settings,
     Sound,
     Empty(Flow),
@@ -170,6 +174,8 @@ struct RowBox {
     mute: Rect,
     slider: Rect,
     pct: Rect,
+    /// The equalizer button: its rect, the output's config index and whether it is on.
+    eq: Option<(Rect, usize, bool)>,
 }
 
 struct Layout {
@@ -210,6 +216,14 @@ fn layout(st: &State) -> Layout {
             } else {
                 (Rect::default(), Rect::default(), Rect::default())
             };
+            let eq = match slot.cfg_index {
+                Some(ci) if expanded && flow == Flow::Render && st.eq.installed() => {
+                    let on = eq::active(st.config.outputs.get(ci).and_then(|d| d.eq.as_ref()));
+                    let r = Rect::new(rect.right() - 10.0 - 28.0, rect.y + 12.0, 28.0, 28.0);
+                    Some((r, ci, on.is_some()))
+                }
+                _ => None,
+            };
             rows.push(RowBox {
                 flow,
                 index,
@@ -219,6 +233,7 @@ fn layout(st: &State) -> Layout {
                 mute,
                 slider,
                 pct,
+                eq,
             });
             y += h + GAP;
         }
@@ -266,6 +281,11 @@ fn hit_test(lay: &Layout, x: f32, y: f32) -> Hit {
             }
             if rb.slider.contains(x, y) {
                 return Hit::Slider(rb.flow, rb.index);
+            }
+            if let Some((r, ci, _)) = rb.eq {
+                if r.contains(x, y) {
+                    return Hit::Eq(ci);
+                }
             }
         }
         if rb.rect.contains(x, y) {
@@ -392,7 +412,7 @@ fn draw_current(c: &Canvas, t: &Theme, rb: &RowBox, slot: &Slot, ui: &UiState) {
         false,
     );
     let text_x = r.x + 56.0;
-    let text_w = r.w - 68.0;
+    let text_w = r.w - 68.0 - if rb.eq.is_some() { 36.0 } else { 0.0 };
     c.text(
         &slot.label,
         Rect::new(text_x, r.y + 9.0, text_w, 20.0),
@@ -452,6 +472,17 @@ fn draw_current(c: &Canvas, t: &Theme, rb: &RowBox, slot: &Slot, ui: &UiState) {
         Align::Right,
         color,
     );
+    if let Some((er, ci, on)) = rb.eq {
+        ui::icon_button(
+            c,
+            t,
+            er,
+            G_EQ,
+            16.0,
+            if on { t.accent } else { t.text2 },
+            touch(ui, Hit::Eq(ci), false),
+        );
+    }
 }
 
 fn draw_compact(c: &Canvas, t: &Theme, rb: &RowBox, slot: &Slot, ui: &UiState) {
@@ -1069,6 +1100,10 @@ fn activate(hit: Hit) {
         Hit::Settings => {
             hide();
             settings::open(Tab::Outputs);
+        }
+        Hit::Eq(ci) => {
+            hide();
+            settings::open_equalizer(Some(ci));
         }
         Hit::Sound => {
             hide();

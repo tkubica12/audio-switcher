@@ -30,6 +30,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::app::{self, State};
 use crate::audio::{Flow, Role};
+use crate::config::EqCfg;
+use crate::eq;
 use crate::gfx::{self, Align, Canvas, Color, Font, Rect, Shot, Surface};
 use crate::icons::{self, ICONS, PALETTE};
 use crate::model::Presence;
@@ -81,6 +83,7 @@ enum Field {
 pub enum Tab {
     Outputs,
     Inputs,
+    Equalizer,
     General,
 }
 
@@ -89,14 +92,15 @@ impl Tab {
         match self {
             Tab::Outputs => Some(Flow::Render),
             Tab::Inputs => Some(Flow::Capture),
-            Tab::General => None,
+            Tab::Equalizer | Tab::General => None,
         }
     }
 }
 
-const TABS: [(Tab, &str); 3] = [
+const TABS: [(Tab, &str); 4] = [
     (Tab::Outputs, "Outputs"),
     (Tab::Inputs, "Inputs"),
+    (Tab::Equalizer, "Equalizer"),
     (Tab::General, "General"),
 ];
 
@@ -122,6 +126,13 @@ enum Hit {
     OpenFolder,
     OpenSound,
     OpenGithub,
+    EqDevice(usize),
+    EqToggle,
+    EqPreset(usize),
+    EqBand(usize),
+    EqDownload,
+    EqSelector,
+    EqEditor,
 }
 
 #[derive(Clone, Copy)]
@@ -151,6 +162,52 @@ struct View {
     picker: Option<usize>,
     editing: Option<(usize, Field)>,
     autostart: bool,
+    /// Output chosen on the Equalizer tab; `None` follows the default output.
+    eq_device: Option<usize>,
+}
+
+/// The output the Equalizer tab shows.
+fn eq_index(st: &State, chosen: Option<usize>) -> Option<usize> {
+    let count = st.config.outputs.len();
+    if count == 0 {
+        return None;
+    }
+    chosen
+        .filter(|i| *i < count)
+        .or_else(|| st.view(Flow::Render).current().and_then(|s| s.cfg_index))
+        .or(Some(0))
+}
+
+/// Short state of an output's equalizer for the device list.
+fn eq_summary(cfg: Option<&EqCfg>) -> &'static str {
+    match cfg {
+        Some(e) if e.enabled => {
+            let gains = eq::normalize(&e.bands);
+            match eq::preset_of(&gains) {
+                Some(p) => eq::PRESETS[p].title,
+                None => "Custom",
+            }
+        }
+        _ => "Off",
+    }
+}
+
+/// "31", "1k", "16k".
+fn band_label(hz: u32) -> String {
+    if hz >= 1000 {
+        format!("{}k", hz / 1000)
+    } else {
+        hz.to_string()
+    }
+}
+
+/// "+6", "-2.5", "0".
+fn gain_label(db: f32) -> String {
+    if db > 0.0 {
+        format!("+{db}")
+    } else {
+        format!("{db}")
+    }
 }
 
 // ---- page builder --------------------------------------------------------------------
@@ -676,6 +733,216 @@ impl Page<'_> {
         y + 36.0 + 24.0
     }
 
+    // ---- equalizer tab --------------------------------------------------------------
+
+    /// A wrapping line of buttons; returns the y below them.
+    fn buttons(&mut self, y: f32, list: &[(Hit, char, &str, bool)]) -> f32 {
+        let t = self.t;
+        let (mut x, mut y) = (24.0, y);
+        for &(hit, glyph, label, accent) in list {
+            let bw = ui::button_width(Some(glyph), label);
+            if x + bw > CLIENT_W - 24.0 {
+                x = 24.0;
+                y += 44.0;
+            }
+            let r = Rect::new(x, self.oy + y, bw, 36.0);
+            if self.visible(r) {
+                let touch = self.add(hit, r, true);
+                if let Some(c) = self.c {
+                    ui::button(c, &t, r, Some(glyph), label, touch, accent);
+                }
+            }
+            x += bw + 8.0;
+        }
+        y + 36.0
+    }
+
+    /// Where Equalizer APO is and how to set it up.
+    fn eq_apo(&mut self, st: &State, mut y: f32) -> f32 {
+        self.header("Equalizer APO", y);
+        y += HEADER_H;
+        let lines: Vec<String> = match &st.eq.install {
+            Some(install) => vec![
+                format!("Installed in {}", install.install_dir.display()),
+                "To equalize another output, tick it in the Device Selector and restart Windows."
+                    .into(),
+            ],
+            None => vec![
+                "The equalizer needs Equalizer APO, a free audio effect for Windows.".into(),
+                "Install it, tick your outputs in its Device Selector and restart Windows.".into(),
+            ],
+        };
+        for line in &lines {
+            let r = Rect::new(24.0, self.oy + y, 512.0, 18.0);
+            if self.visible(r) {
+                self.text(line, r, ui::FONT_SMALL, Align::Left, self.t.text2);
+            }
+            y += 20.0;
+        }
+        y += 8.0;
+        if st.eq.installed() {
+            self.buttons(
+                y,
+                &[
+                    (Hit::EqSelector, ui::G_SETTINGS, "Device Selector", false),
+                    (Hit::EqEditor, ui::G_OPEN, "Equalizer APO Editor", false),
+                    (
+                        Hit::OpenSound,
+                        ui::G_VOLUME,
+                        "Windows sound settings",
+                        false,
+                    ),
+                ],
+            )
+        } else {
+            self.buttons(
+                y,
+                &[(Hit::EqDownload, ui::G_LINK, "Download Equalizer APO", true)],
+            )
+        }
+    }
+
+    fn equalizer(&mut self, st: &State) -> f32 {
+        let t = self.t;
+        let mut y = 8.0;
+        if !st.eq.installed() {
+            y = self.eq_apo(st, y) + 16.0;
+        }
+        self.header("Output", y);
+        y += HEADER_H;
+        let Some(sel) = eq_index(st, self.v.eq_device) else {
+            self.note("Choose your outputs on the Outputs tab first.", y);
+            return y + 40.0;
+        };
+
+        let view = st.view(Flow::Render);
+        for (i, cfg) in st.config.outputs.iter().enumerate() {
+            let r = Rect::new(8.0, self.oy + y, CLIENT_W - 16.0, 44.0);
+            if self.visible(r) {
+                let touch = self.add(Hit::EqDevice(i), r, true);
+                if let Some(c) = self.c {
+                    let slot = view.slots.iter().find(|s| s.cfg_index == Some(i));
+                    if i == sel {
+                        c.fill_round(r, 8.0, t.selected);
+                    } else {
+                        ui::wash(c, &t, r, 8.0, touch);
+                    }
+                    if let Some(s) = slot {
+                        let chip = Rect::new(20.0, r.y + 8.0, 28.0, 28.0);
+                        ui::chip(
+                            c,
+                            chip,
+                            Flow::Render,
+                            s.color,
+                            s.icon.glyph,
+                            !s.is_connected(),
+                        );
+                    }
+                    let label = slot.map_or(cfg.name.as_str(), |s| s.label.as_str());
+                    let summary = eq_summary(cfg.eq.as_ref());
+                    c.text(
+                        label,
+                        Rect::new(60.0, r.y + 11.0, 340.0, 22.0),
+                        ui::FONT_BODY,
+                        Align::Left,
+                        t.text,
+                    );
+                    c.text(
+                        summary,
+                        Rect::new(400.0, r.y + 12.0, 128.0, 20.0),
+                        ui::FONT_SMALL,
+                        Align::Right,
+                        if summary == "Off" {
+                            t.text_dim
+                        } else {
+                            t.text2
+                        },
+                    );
+                }
+            }
+            y += 44.0;
+        }
+        y += 12.0;
+
+        let cfg = &st.config.outputs[sel];
+        let on = cfg.eq.as_ref().is_some_and(|e| e.enabled);
+        let gains = cfg
+            .eq
+            .as_ref()
+            .map_or([0.0; 10], |e| eq::normalize(&e.bands));
+        let connected = view
+            .slots
+            .iter()
+            .any(|s| s.cfg_index == Some(sel) && s.is_connected());
+        let desc = match (&st.eq.error, st.output_id(sel)) {
+            (Some(e), _) => e.clone(),
+            (None, None) => "Windows does not know this device".into(),
+            (None, Some(id)) => match st.eq.status(&id) {
+                eq::Status::Ready if !on => "Equalizer APO is ready for this device".into(),
+                eq::Status::Ready if !connected => "Applied when the device is connected".into(),
+                status => status.text().into(),
+            },
+        };
+        y += self.toggle_row(Hit::EqToggle, y, "Equalizer", &desc, on);
+        y += 12.0;
+
+        let preset = on.then(|| eq::preset_of(&gains)).flatten();
+        let list: Vec<(Hit, char, &str, bool)> = eq::PRESETS
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (Hit::EqPreset(i), ui::G_EQ, p.title, preset == Some(i)))
+            .collect();
+        y = self.buttons(y, &list) + 20.0;
+
+        let col = (CLIENT_W - 48.0) / eq::BANDS.len() as f32;
+        let track_h = 168.0;
+        for (b, hz) in eq::BANDS.iter().enumerate() {
+            let x = 24.0 + b as f32 * col;
+            let r = Rect::new(x, self.oy + y + 20.0, col, track_h);
+            let whole = Rect::new(x, self.oy + y, col, track_h + 44.0);
+            if !self.visible(whole) {
+                continue;
+            }
+            let hit = Hit::EqBand(b);
+            let touch = self.add(hit, r, true);
+            if let Some(c) = self.c {
+                let active = touch.hover || self.v.pressed == hit;
+                let ink = if on { t.text } else { t.text_dim };
+                c.text(
+                    &gain_label(gains[b]),
+                    Rect::new(x, self.oy + y, col, 18.0),
+                    ui::FONT_SMALL_BOLD,
+                    Align::Center,
+                    ink,
+                );
+                ui::vslider(c, &t, r, gains[b] / eq::MAX_GAIN, active, !on);
+                c.text(
+                    &band_label(*hz),
+                    Rect::new(x, r.bottom() + 6.0, col, 18.0),
+                    ui::FONT_SMALL,
+                    Align::Center,
+                    t.text2,
+                );
+            }
+        }
+        y += track_h + 44.0 + 20.0;
+        self.note(
+            "Hz below, dB above (\u{b1}12). Moving a band or choosing a preset turns the equalizer on.",
+            y,
+        );
+        y += 20.0;
+        self.note(
+            "Apps in exclusive mode or using ASIO bypass Equalizer APO.",
+            y,
+        );
+        y += 32.0;
+
+        if st.eq.installed() {
+            y = self.eq_apo(st, y);
+        }
+        y + 24.0
+    }
+
     fn scrollbar(&self, content_h: f32, scroll: f32) {
         let (vp, t) = (self.viewport, self.t);
         let Some(c) = self.c else { return };
@@ -696,7 +963,7 @@ impl Page<'_> {
 fn viewport_of(tab: Tab) -> Rect {
     let top = TABS_H + 1.0;
     match tab {
-        Tab::General => Rect::new(0.0, top, CLIENT_W, CLIENT_H - top),
+        Tab::General | Tab::Equalizer => Rect::new(0.0, top, CLIENT_W, CLIENT_H - top),
         _ => Rect::new(
             0.0,
             top + HINT_H,
@@ -730,6 +997,7 @@ fn pass(st: &State, v: &View, scroll: f32, c: Option<&Canvas>) -> Layout {
     }
     let (content_h, rows) = match v.tab.flow() {
         Some(flow) => p.devices(st, flow),
+        None if v.tab == Tab::Equalizer => (p.equalizer(st), Vec::new()),
         None => (p.general(st), Vec::new()),
     };
     if let Some(c) = c {
@@ -768,16 +1036,19 @@ fn hit_at(l: &Layout, x: f32, y: f32) -> Hit {
         .map_or(Hit::None, |it| it.hit)
 }
 
-/// Renders a tab off screen for the README images.
-pub fn render(st: &State, tab: Tab, dpi: u32, picker: Option<usize>) -> Option<Shot> {
+/// Renders a tab off screen for the README images. `device` opens the style picker of that
+/// device, or picks the output on the Equalizer tab.
+pub fn render(st: &State, tab: Tab, dpi: u32, device: Option<usize>) -> Option<Shot> {
+    let eq_tab = tab == Tab::Equalizer;
     let view = View {
         tab,
         scroll: 0.0,
         hover: Hit::None,
         pressed: Hit::None,
-        picker,
+        picker: device.filter(|_| !eq_tab),
         editing: None,
         autostart: false,
+        eq_device: device.filter(|_| eq_tab),
     };
     let (w, h) = (px(CLIENT_W, dpi), px(CLIENT_H, dpi));
     gfx::render_offscreen(w as u32, h as u32, dpi, |c| {
@@ -807,6 +1078,7 @@ struct Win {
     picker: Cell<Option<usize>>,
     edit: RefCell<Option<Edit>>,
     autostart: Cell<bool>,
+    eq_device: Cell<Option<usize>>,
     dark: Cell<Option<bool>>,
     tracking: Cell<bool>,
     registered: Cell<bool>,
@@ -823,6 +1095,7 @@ thread_local! {
         picker: Cell::new(None),
         edit: RefCell::new(None),
         autostart: Cell::new(false),
+        eq_device: Cell::new(None),
         dark: Cell::new(None),
         tracking: Cell::new(false),
         registered: Cell::new(false),
@@ -838,6 +1111,7 @@ fn current_view(w: &Win) -> View {
         picker: w.picker.get(),
         editing: w.edit.borrow().as_ref().map(|e| (e.index, e.field)),
         autostart: w.autostart.get(),
+        eq_device: w.eq_device.get(),
     }
 }
 
@@ -885,6 +1159,9 @@ pub fn open(tab: Tab) {
         w.pressed.set(Hit::None);
         w.autostart.set(sys::autostart_enabled());
     });
+    if let Some(app) = app::try_app() {
+        app.refresh_eq_probe();
+    }
     apply_theme(hwnd);
     unsafe {
         let cmd = if IsIconic(hwnd).as_bool() {
@@ -896,6 +1173,12 @@ pub fn open(tab: Tab) {
     }
     invalidate(hwnd);
     grab_foreground(hwnd);
+}
+
+/// Opens the Equalizer tab on this output (by config index), or on the default output.
+pub fn open_equalizer(output: Option<usize>) {
+    W.with(|w| w.eq_device.set(output));
+    open(Tab::Equalizer);
 }
 
 /// The app state changed (config, devices, volume, theme): repaint if shown.
@@ -1096,8 +1379,46 @@ fn on_mouse_move(hwnd: HWND, lp: LPARAM) {
         }
     }
     let (x, y) = dips(hwnd, sys::get_x(lp.0), sys::get_y(lp.0));
+    if let Hit::EqBand(band) = W.with(|w| w.pressed.get()) {
+        drag_band(band, y);
+        return;
+    }
     let hit = layout_now().map_or(Hit::None, |l| hit_at(&l, x, y));
     set_hover(hwnd, hit);
+}
+
+/// Sets an equalizer band of the shown output from the pointer position.
+fn drag_band(band: usize, y: f32) {
+    let Some(app) = app::try_app() else { return };
+    let Some(l) = layout_now() else { return };
+    let Some(item) = l.items.iter().find(|it| it.hit == Hit::EqBand(band)) else {
+        return;
+    };
+    let gain = eq::snap(ui::vslider_value_at(item.rect, y) * eq::MAX_GAIN);
+    let chosen = W.with(|w| w.eq_device.get());
+    let Some(ci) = app.read(|st| eq_index(st, chosen)) else {
+        return;
+    };
+    let unchanged = app.read(|st| {
+        st.config.outputs[ci]
+            .eq
+            .as_ref()
+            .is_some_and(|e| e.enabled && eq::normalize(&e.bands)[band] == gain)
+    });
+    if unchanged {
+        return;
+    }
+    W.with(|w| w.eq_device.set(Some(ci)));
+    app.update_config_live(move |c| {
+        let Some(d) = c.outputs.get_mut(ci) else {
+            return;
+        };
+        let e = d.eq.get_or_insert_with(EqCfg::default);
+        let mut bands = eq::normalize(&e.bands);
+        bands[band] = gain;
+        e.bands = bands.to_vec();
+        e.enabled = true;
+    });
 }
 
 fn on_button_down(hwnd: HWND, lp: LPARAM) {
@@ -1110,6 +1431,9 @@ fn on_button_down(hwnd: HWND, lp: LPARAM) {
             SetCapture(hwnd);
         }
     }
+    if let Hit::EqBand(band) = hit {
+        drag_band(band, y);
+    }
     invalidate(hwnd);
 }
 
@@ -1118,8 +1442,12 @@ fn on_button_up(hwnd: HWND, lp: LPARAM) {
     unsafe {
         let _ = ReleaseCapture();
     }
+    if let Some(app) = app::try_app() {
+        app.flush_config();
+    }
     let (x, y) = dips(hwnd, sys::get_x(lp.0), sys::get_y(lp.0));
     let hit = layout_now().map_or(Hit::None, |l| hit_at(&l, x, y));
+    set_hover(hwnd, hit);
     invalidate(hwnd);
     if pressed != Hit::None && pressed == hit {
         activate(hwnd, hit);
@@ -1291,6 +1619,55 @@ fn activate(hwnd: HWND, hit: Hit) {
         }
         Hit::OpenSound => sys::shell_open("ms-settings:sound"),
         Hit::OpenGithub => sys::shell_open(REPO_URL),
+        Hit::EqDevice(i) => {
+            W.with(|w| w.eq_device.set(Some(i)));
+            invalidate(hwnd);
+        }
+        Hit::EqToggle => {
+            let chosen = W.with(|w| w.eq_device.get());
+            let Some(ci) = app.read(|st| eq_index(st, chosen)) else {
+                return;
+            };
+            W.with(|w| w.eq_device.set(Some(ci)));
+            app.update_config(move |c| {
+                if let Some(d) = c.outputs.get_mut(ci) {
+                    match &mut d.eq {
+                        Some(e) => e.enabled = !e.enabled,
+                        None => d.eq = Some(EqCfg::default()),
+                    }
+                }
+            });
+        }
+        Hit::EqPreset(p) => {
+            let chosen = W.with(|w| w.eq_device.get());
+            let (Some(ci), Some(preset)) =
+                (app.read(|st| eq_index(st, chosen)), eq::PRESETS.get(p))
+            else {
+                return;
+            };
+            W.with(|w| w.eq_device.set(Some(ci)));
+            let bands = preset.gains.to_vec();
+            app.update_config(move |c| {
+                if let Some(d) = c.outputs.get_mut(ci) {
+                    d.eq = Some(EqCfg {
+                        enabled: true,
+                        bands,
+                    });
+                }
+            });
+        }
+        Hit::EqBand(_) => {}
+        Hit::EqDownload => sys::shell_open(eq::DOWNLOAD_URL),
+        Hit::EqSelector => {
+            if let Some(install) = app.read(|st| st.eq.install.clone()) {
+                sys::shell_run_as_admin(&install.device_selector().to_string_lossy());
+            }
+        }
+        Hit::EqEditor => {
+            if let Some(install) = app.read(|st| st.eq.install.clone()) {
+                sys::shell_open(&install.editor().to_string_lossy());
+            }
+        }
     }
 }
 
@@ -1601,6 +1978,11 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         WM_CLOSE => {
             hide(hwnd);
             return LRESULT(0);
+        }
+        WM_ACTIVATE if (wp.0 & 0xFFFF) != 0 => {
+            if let Some(app) = app::try_app() {
+                app.refresh_eq_probe();
+            }
         }
         _ => {}
     }
