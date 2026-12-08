@@ -149,7 +149,8 @@ second one is removed the first time 0.2.0 starts.
   flyout never hides what is in use.
 - The current device of each section has a slider and a mute button (the speaker icon next to the
   slider). Disconnected Bluetooth devices with **Connect Bluetooth** can be clicked to reconnect;
-  other unavailable devices remain disabled.
+  other unavailable devices remain disabled. Connected Bluetooth devices have an eject button on the
+  right that [disconnects](#bluetooth-reconnect) them.
 - When [Equalizer APO](#equalizer) is installed, the current output also has an equalizer button
   (top right, blue while its equalizer is on). It opens the Equalizer tab of Settings for that
   device.
@@ -192,8 +193,9 @@ There is no idle polling. The app neither pairs new devices nor resets the Bluet
 never changes volume as part of reconnecting. A powered-off/deeply sleeping device cannot always
 be woken remotely. USB, disabled, removed and unsupported endpoints are not offered this action.
 
-**Disconnect.** The tray menu's **Disconnect Bluetooth** submenu lists every connected Bluetooth
-audio device once and asks its driver to drop the connection
+**Disconnect.** Click the eject button on a connected Bluetooth row in the flyout, or use the tray
+menu's **Disconnect Bluetooth** submenu, which lists every connected Bluetooth audio device once.
+Either asks the device's driver to drop the connection
 ([`KSPROPERTY_ONESHOT_DISCONNECT`](https://learn.microsoft.com/windows-hardware/drivers/audio/ksproperty-oneshot-disconnect)).
 The device stays paired and can be reconnected from the list. Use it, for example, to free the
 Bluetooth radio for a headset call while a speaker is still connected. The submenu is grey when no

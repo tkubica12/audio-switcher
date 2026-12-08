@@ -24,6 +24,7 @@ pub const G_OPEN: char = '\u{E8A7}';
 pub const G_FOLDER: char = '\u{E838}';
 pub const G_LINK: char = '\u{E71B}';
 pub const G_EQ: char = '\u{E9E9}';
+pub const G_EJECT: char = '\u{F847}';
 
 /// Pointer state of a widget.
 #[derive(Clone, Copy, Default)]

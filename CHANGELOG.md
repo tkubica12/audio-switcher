@@ -4,6 +4,12 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-08
+
+### Added
+- **Disconnect Bluetooth from the flyout.** Connected Bluetooth rows show an eject button on the
+  right that drops the device's connection, same as the tray menu's *Disconnect Bluetooth*.
+
 ## [0.5.0] - 2026-12-08
 
 ### Added

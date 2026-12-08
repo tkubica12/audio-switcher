@@ -36,8 +36,8 @@ use crate::settings::{self, Tab};
 use crate::sys;
 use crate::theme::Theme;
 use crate::ui::{
-    self, Touch, FONT_BODY, FONT_SMALL, FONT_SMALL_BOLD, FONT_TITLE, G_EQ, G_MUTE, G_SETTINGS,
-    G_VOLUME,
+    self, Touch, FONT_BODY, FONT_SMALL, FONT_SMALL_BOLD, FONT_TITLE, G_EJECT, G_EQ, G_MUTE,
+    G_SETTINGS, G_VOLUME,
 };
 
 const CLASS: &str = "AudioSwitcherFlyout";
@@ -80,6 +80,8 @@ enum Hit {
     Mute(Flow, usize),
     /// The equalizer of the output with this config index.
     Eq(usize),
+    /// Drop the Bluetooth connection of the device in this row.
+    Disconnect(Flow, usize),
     Settings,
     Sound,
     Empty(Flow),
@@ -180,6 +182,8 @@ struct RowBox {
     pct: Rect,
     /// The equalizer button: its rect, the output's config index and whether it is on.
     eq: Option<(Rect, usize, bool)>,
+    /// The Bluetooth disconnect button of a connected Bluetooth device.
+    disconnect: Option<Rect>,
 }
 
 struct Layout {
@@ -228,6 +232,19 @@ fn layout(st: &State) -> Layout {
                 }
                 _ => None,
             };
+            let disconnect = (slot.is_connected() && slot.can_disconnect).then(|| {
+                if expanded {
+                    let shift = if eq.is_some() { 32.0 } else { 0.0 };
+                    Rect::new(
+                        rect.right() - 10.0 - 28.0 - shift,
+                        rect.y + 12.0,
+                        28.0,
+                        28.0,
+                    )
+                } else {
+                    Rect::new(rect.right() - 8.0 - 28.0, rect.y + 6.0, 28.0, 28.0)
+                }
+            });
             rows.push(RowBox {
                 flow,
                 index,
@@ -253,6 +270,7 @@ fn layout(st: &State) -> Layout {
                 slider,
                 pct,
                 eq,
+                disconnect,
             });
             y += h + GAP;
         }
@@ -294,6 +312,9 @@ fn layout(st: &State) -> Layout {
 
 fn hit_test(lay: &Layout, x: f32, y: f32) -> Hit {
     for rb in &lay.rows {
+        if rb.disconnect.is_some_and(|r| r.contains(x, y)) {
+            return Hit::Disconnect(rb.flow, rb.index);
+        }
         if rb.expanded {
             if rb.mute.contains(x, y) {
                 return Hit::Mute(rb.flow, rb.index);
@@ -431,7 +452,8 @@ fn draw_current(c: &Canvas, t: &Theme, rb: &RowBox, slot: &Slot, ui: &UiState) {
         false,
     );
     let text_x = r.x + 56.0;
-    let text_w = r.w - 68.0 - if rb.eq.is_some() { 36.0 } else { 0.0 };
+    let buttons = rb.eq.iter().count() + rb.disconnect.iter().count();
+    let text_w = r.w - 68.0 - 32.0 * buttons as f32;
     c.text(
         &slot.label,
         Rect::new(text_x, r.y + 9.0, text_w, 20.0),
@@ -502,6 +524,21 @@ fn draw_current(c: &Canvas, t: &Theme, rb: &RowBox, slot: &Slot, ui: &UiState) {
             touch(ui, Hit::Eq(ci), false),
         );
     }
+    draw_disconnect(c, t, rb, ui);
+}
+
+fn draw_disconnect(c: &Canvas, t: &Theme, rb: &RowBox, ui: &UiState) {
+    if let Some(r) = rb.disconnect {
+        ui::icon_button(
+            c,
+            t,
+            r,
+            G_EJECT,
+            14.0,
+            t.text2,
+            touch(ui, Hit::Disconnect(rb.flow, rb.index), false),
+        );
+    }
 }
 
 fn draw_compact(c: &Canvas, t: &Theme, rb: &RowBox, slot: &Slot, ui: &UiState) {
@@ -523,7 +560,8 @@ fn draw_compact(c: &Canvas, t: &Theme, rb: &RowBox, slot: &Slot, ui: &UiState) {
         !connected,
     );
     let right_w = if connected { 56.0 } else { 126.0 };
-    let label = Rect::new(r.x + 56.0, r.y, r.w - 56.0 - right_w - 12.0, r.h);
+    let button_w = if rb.disconnect.is_some() { 32.0 } else { 0.0 };
+    let label = Rect::new(r.x + 56.0, r.y, r.w - 56.0 - right_w - 12.0 - button_w, r.h);
     c.text(
         &slot.label,
         label,
@@ -531,7 +569,7 @@ fn draw_compact(c: &Canvas, t: &Theme, rb: &RowBox, slot: &Slot, ui: &UiState) {
         Align::Left,
         if connected { t.text } else { t.text_dim },
     );
-    let right = Rect::new(r.right() - 12.0 - right_w, r.y, right_w, r.h);
+    let right = Rect::new(r.right() - 12.0 - button_w - right_w, r.y, right_w, r.h);
     if connected {
         match slot.volume {
             Some(v) if v.muted => c.text("Muted", right, FONT_SMALL, Align::Right, t.text_dim),
@@ -558,6 +596,7 @@ fn draw_compact(c: &Canvas, t: &Theme, rb: &RowBox, slot: &Slot, ui: &UiState) {
         };
         c.text(&rb.status, right, FONT_SMALL, Align::Right, color);
     }
+    draw_disconnect(c, t, rb, ui);
 }
 
 fn draw_footer(c: &Canvas, t: &Theme, lay: &Layout, ui: &UiState) {
@@ -1123,6 +1162,17 @@ fn activate(hit: Hit) {
                 app.toggle_mute(&id);
             }
         }
+        Hit::Disconnect(flow, index) => {
+            let device = app.read(|s| {
+                s.view(flow)
+                    .rows()
+                    .nth(index)
+                    .and_then(|slot| Some((slot.connected_id()?.to_string(), slot.label.clone())))
+            });
+            if let Some((id, label)) = device {
+                app.disconnect_device(&id, &label);
+            }
+        }
         Hit::Settings => {
             hide();
             settings::open(Tab::Outputs);
@@ -1393,5 +1443,25 @@ mod reconnect_tests {
             volume_target(&st, [Hit::None, Hit::None], Flow::Render).as_deref(),
             Some("demo-out-buds")
         );
+    }
+
+    #[test]
+    fn only_connected_bluetooth_rows_offer_disconnect_button() {
+        let st = crate::app::demo_state(false);
+        let lay = layout(&st);
+        let buttons: Vec<_> = lay
+            .rows
+            .iter()
+            .filter_map(|r| r.disconnect.map(|b| (r.flow, r.index, b)))
+            .collect();
+        assert!(!buttons.is_empty());
+        for (flow, index, b) in buttons {
+            let slot = st.view(flow).rows().nth(index).unwrap();
+            assert!(slot.is_connected() && slot.can_disconnect);
+            assert_eq!(
+                hit_test(&lay, b.x + b.w / 2.0, b.y + b.h / 2.0),
+                Hit::Disconnect(flow, index)
+            );
+        }
     }
 }
