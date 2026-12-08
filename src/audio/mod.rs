@@ -192,6 +192,8 @@ pub trait Backend {
     fn set_mute(&self, id: &str, muted: bool) -> Option<Volume>;
     /// Starts a connection attempt; success is not evidence that the endpoint is active.
     fn reconnect(&self, id: &str) -> Result<bluetooth::Completion, String>;
+    /// Asks the Bluetooth driver to drop the connection of an active endpoint's device.
+    fn disconnect(&self, id: &str) -> Result<bluetooth::Completion, String>;
 }
 
 #[cfg(test)]

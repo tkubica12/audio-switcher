@@ -401,7 +401,19 @@ impl Backend for Wasapi {
         if !supported {
             return Err("This device is not available for Bluetooth reconnect.".into());
         }
-        super::bluetooth::start(id.to_string())
+        super::bluetooth::start(id.to_string(), super::bluetooth::Action::Reconnect)
+    }
+
+    fn disconnect(&self, id: &str) -> Result<super::bluetooth::Completion, String> {
+        let st = self.state.borrow();
+        let supported = st
+            .snapshot
+            .endpoint(id)
+            .is_some_and(|e| e.can_reconnect && e.state.is_active());
+        if !supported {
+            return Err("This device is not a connected Bluetooth device.".into());
+        }
+        super::bluetooth::start(id.to_string(), super::bluetooth::Action::Disconnect)
     }
 }
 

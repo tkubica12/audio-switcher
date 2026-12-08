@@ -29,6 +29,8 @@ pub struct Slot {
     pub code: String,
     pub volume: Option<Volume>,
     pub can_reconnect: bool,
+    /// Connected through a Bluetooth driver that accepts one-shot connection requests.
+    pub can_disconnect: bool,
 }
 
 impl Slot {
@@ -143,6 +145,7 @@ fn make_slot(
         code,
         volume,
         can_reconnect: endpoint.is_some_and(|e| e.can_reconnect && e.state == DevState::Unplugged),
+        can_disconnect: endpoint.is_some_and(|e| e.can_reconnect && e.state.is_active()),
     }
 }
 
@@ -232,6 +235,7 @@ mod tests {
             (DevState::Disabled, true, false),
             (DevState::NotPresent, true, false),
             (DevState::Active, false, true),
+            (DevState::Active, true, true),
         ] {
             let mut device = ep("bt", "Headphones (Paired)", Flow::Render, state);
             device.can_reconnect = supported;
@@ -239,6 +243,10 @@ mod tests {
             let slots = resolve(Flow::Render, &[cfg("bt", "")], &s);
             assert_eq!(slots[0].selectable(), selectable, "{state:?}");
             assert_eq!(slots[0].connected_id().is_some(), state == DevState::Active);
+            assert_eq!(
+                slots[0].can_disconnect,
+                supported && state == DevState::Active
+            );
         }
     }
 

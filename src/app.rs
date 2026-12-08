@@ -45,6 +45,7 @@ const TIMER_NOTICE: usize = 5;
 const TIMER_EQ: usize = 6;
 const TIMER_SAVE: usize = 7;
 const TIMER_RECONNECT: usize = 8;
+const TIMER_DISCONNECT: usize = 9;
 
 const NIN_SELECT: u32 = 0x400;
 const NIN_KEYSELECT: u32 = 0x401;
@@ -62,6 +63,7 @@ const CMD_EXIT: u32 = 104;
 const CMD_EQ: u32 = 105;
 const CMD_OUTPUT: u32 = 1000;
 const CMD_INPUT: u32 = 2000;
+const CMD_DISCONNECT: u32 = 3000;
 
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
@@ -192,6 +194,8 @@ pub struct App {
     pending_save: Cell<bool>,
     /// Keep at most one driver call alive, even if its UI deadline has expired.
     reconnect_worker: RefCell<Option<(u64, crate::audio::bluetooth::Completion)>>,
+    /// The label of the device being disconnected and the driver call's result.
+    disconnect_worker: RefCell<Option<(String, crate::audio::bluetooth::Completion)>>,
 }
 
 thread_local! {
@@ -474,6 +478,53 @@ impl App {
                 self.notice(format!("{}: {error}", target.label));
             }
             None => {}
+        }
+    }
+
+    /// Asks the Bluetooth driver to drop a connected device; endpoint notifications show the result.
+    pub fn disconnect_device(&self, id: &str, label: &str) {
+        self.drain_disconnect();
+        if self.disconnect_worker.borrow().is_some() {
+            self.notice("The previous Bluetooth disconnect is still running. Please wait.");
+            return;
+        }
+        crate::trace!("request Bluetooth disconnect {id}");
+        match self.backend.disconnect(id) {
+            Ok(completion) => {
+                *self.disconnect_worker.borrow_mut() = Some((label.to_string(), completion));
+                self.set_timer(TIMER_DISCONNECT, 200);
+            }
+            Err(error) => self.notice(format!("{label}: {error}")),
+        }
+    }
+
+    fn drain_disconnect(&self) {
+        let (label, result) = {
+            let mut worker = self.disconnect_worker.borrow_mut();
+            let Some((label, receiver)) = worker.as_ref() else {
+                return;
+            };
+            let result = match receiver.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    Err("The Bluetooth disconnect worker stopped.".into())
+                }
+            };
+            let label = label.clone();
+            *worker = None;
+            (label, result)
+        };
+        self.kill_timer(TIMER_DISCONNECT);
+        match result {
+            Ok(()) => self.refresh(DIRTY_ALL),
+            Err(error) => {
+                crate::trace!("Bluetooth disconnect {label}: {error}");
+                self.notice(format!("{label}: {error}"));
+                if !flyout::is_visible() {
+                    flyout::show(Anchor::Auto);
+                }
+            }
         }
     }
 
@@ -785,6 +836,8 @@ impl App {
             add_separator(menu);
             add_group(menu, Flow::Capture.title(), &model.inputs);
             add_separator(menu);
+            add_disconnect(menu, &model.bluetooth);
+            add_separator(menu);
             add_item(menu, CMD_SETTINGS, "Settings\u{2026}", MENU_ITEM_FLAGS(0));
             add_item(menu, CMD_EQ, "Equalizer\u{2026}", MENU_ITEM_FLAGS(0));
             let auto = if model.autostart {
@@ -837,6 +890,12 @@ impl App {
             CMD_EXIT => unsafe {
                 let _ = DestroyWindow(self.hwnd);
             },
+            _ if model.bluetooth.iter().any(|r| r.cmd == cmd) => {
+                let row = model.bluetooth.iter().find(|r| r.cmd == cmd);
+                if let Some((id, label)) = row.and_then(|r| Some((r.device.as_deref()?, &r.text))) {
+                    self.disconnect_device(id, label);
+                }
+            }
             _ => {
                 let pick = |rows: &[MenuRow]| {
                     rows.iter()
@@ -889,6 +948,7 @@ impl App {
             }
             TIMER_EQ => self.write_eq(),
             TIMER_SAVE => self.flush_config(),
+            TIMER_DISCONNECT => self.drain_disconnect(),
             TIMER_RECONNECT => {
                 self.drain_reconnect();
                 if self.read(|s| s.reconnect.is_pending()) {
@@ -990,6 +1050,7 @@ struct MenuModel {
     autostart: bool,
     outputs: Vec<MenuRow>,
     inputs: Vec<MenuRow>,
+    bluetooth: Vec<MenuRow>,
 }
 
 impl MenuModel {
@@ -999,8 +1060,35 @@ impl MenuModel {
             autostart,
             outputs: menu_rows(&st.views[0], CMD_OUTPUT, &st.reconnect),
             inputs: menu_rows(&st.views[1], CMD_INPUT, &st.reconnect),
+            bluetooth: bluetooth_rows(&st.views),
         }
     }
+}
+
+/// One row per connected Bluetooth device: a headset's output and microphone are one device.
+fn bluetooth_rows(views: &[FlowView; 2]) -> Vec<MenuRow> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut rows = Vec::new();
+    for slot in views.iter().flat_map(FlowView::rows) {
+        let Some(id) = slot.connected_id().filter(|_| slot.can_disconnect) else {
+            continue;
+        };
+        let device = crate::audio::adapter_of(&slot.name)
+            .unwrap_or(&slot.name)
+            .to_lowercase();
+        if seen.contains(&device) {
+            continue;
+        }
+        seen.push(device);
+        rows.push(MenuRow {
+            cmd: CMD_DISCONNECT + rows.len() as u32,
+            text: slot.label.clone(),
+            enabled: true,
+            checked: false,
+            device: Some(id.to_string()),
+        });
+    }
+    rows
 }
 
 fn menu_rows(view: &FlowView, base: u32, reconnect: &Reconnect) -> Vec<MenuRow> {
@@ -1072,6 +1160,25 @@ unsafe fn add_group(menu: HMENU, title: &str, rows: &[MenuRow]) {
             let _ = CheckMenuRadioItem(menu, first.cmd, last.cmd, on.cmd, MF_BYCOMMAND.0);
         }
     }
+}
+
+/// A "Disconnect Bluetooth" submenu, greyed when no Bluetooth device is connected.
+unsafe fn add_disconnect(menu: HMENU, rows: &[MenuRow]) {
+    const TITLE: &str = "Disconnect Bluetooth";
+    let Some(sub) = (!rows.is_empty()).then(|| CreatePopupMenu().ok()).flatten() else {
+        add_item(menu, 0, TITLE, MF_GRAYED);
+        return;
+    };
+    for r in rows {
+        add_item(sub, r.cmd, &r.text, MENU_ITEM_FLAGS(0));
+    }
+    let text = sys::wide(TITLE);
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING | MF_POPUP,
+        sub.0 as usize,
+        sys::pcwstr(&text),
+    );
 }
 
 // ---- window procedure and startup ------------------------------------------------------------
@@ -1406,6 +1513,7 @@ fn run_inner(opts: &Options) -> i32 {
         last_eq: RefCell::new(None),
         pending_save: Cell::new(false),
         reconnect_worker: RefCell::new(None),
+        disconnect_worker: RefCell::new(None),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
@@ -1458,5 +1566,15 @@ mod reconnect_tests {
         st.reconnect.complete(token, Err("Driver error".into()));
         let row = find(menu_rows(&st.views[0], CMD_OUTPUT, &st.reconnect));
         assert!(row.enabled && row.text.contains("failed - retry"));
+    }
+
+    #[test]
+    fn disconnect_lists_each_connected_bluetooth_device_once() {
+        let st = demo_state(false);
+        let rows = bluetooth_rows(&st.views);
+        let ids: Vec<_> = rows.iter().filter_map(|r| r.device.as_deref()).collect();
+        // The earbuds' output and microphone are one device; the unplugged headphones are absent.
+        assert_eq!(ids, ["demo-out-buds"]);
+        assert_eq!(rows[0].cmd, CMD_DISCONNECT);
     }
 }

@@ -118,7 +118,7 @@ SmartScreen warning; the install script downloads with PowerShell, which does no
 | Action | Result |
 | --- | --- |
 | Left click | Opens the flyout (click again to close it). |
-| Right click | Opens the menu: the outputs and the inputs as radio items, Settings, Equalizer, Start with Windows, Windows sound settings, About, Exit. |
+| Right click | Opens the menu: the outputs and the inputs as radio items, Disconnect Bluetooth, Settings, Equalizer, Start with Windows, Windows sound settings, About, Exit. |
 | Middle click | Mutes or unmutes the device of the half you click: the top half is the input, the bottom half the output. |
 | Hover | Shows, for example, `Input: Laptop — 72%` and `Output: Headphones — 42%` on two lines. If the communications default is a different device, a third line says `Output for calls: ...` (when it fits into the 127 characters Windows allows). |
 
@@ -191,6 +191,13 @@ Core Audio endpoint notifications confirm it, with a short-lived fallback check 
 There is no idle polling. The app neither pairs new devices nor resets the Bluetooth radio, and
 never changes volume as part of reconnecting. A powered-off/deeply sleeping device cannot always
 be woken remotely. USB, disabled, removed and unsupported endpoints are not offered this action.
+
+**Disconnect.** The tray menu's **Disconnect Bluetooth** submenu lists every connected Bluetooth
+audio device once and asks its driver to drop the connection
+([`KSPROPERTY_ONESHOT_DISCONNECT`](https://learn.microsoft.com/windows-hardware/drivers/audio/ksproperty-oneshot-disconnect)).
+The device stays paired and can be reconnected from the list. Use it, for example, to free the
+Bluetooth radio for a headset call while a speaker is still connected. The submenu is grey when no
+supported Bluetooth device is connected.
 
 ### Settings
 

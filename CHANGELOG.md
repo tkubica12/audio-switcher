@@ -4,6 +4,14 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-08
+
+### Added
+- **Disconnect Bluetooth from the tray menu.** The *Disconnect Bluetooth* submenu lists each
+  connected Bluetooth audio device once (a headset's output and microphone are one entry) and asks
+  its driver to drop the connection with `KSPROPERTY_ONESHOT_DISCONNECT`. Handy for freeing the
+  radio for a headset call while a speaker is still connected. The device stays paired.
+
 ## [0.4.0] - 2026-12-08
 
 ### Added

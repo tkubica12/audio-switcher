@@ -209,4 +209,24 @@ impl Backend for Fake {
         let _ = tx.send(Ok(()));
         Ok(rx)
     }
+
+    fn disconnect(&self, id: &str) -> Result<super::bluetooth::Completion, String> {
+        let mut snapshot = self.snapshot.borrow_mut();
+        let Some(adapter) = snapshot
+            .endpoint(id)
+            .filter(|e| e.can_reconnect && e.state.is_active())
+            .map(|e| e.adapter().unwrap_or(&e.name).to_string())
+        else {
+            return Err("This device is not a connected Bluetooth device.".into());
+        };
+        // The driver drops the whole device: its output and its microphone.
+        for e in &mut snapshot.endpoints {
+            if e.adapter().unwrap_or(&e.name) == adapter {
+                e.state = DevState::Unplugged;
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = tx.send(Ok(()));
+        Ok(rx)
+    }
 }
