@@ -25,7 +25,7 @@ pub fn write_all(dir: &Path) -> Result<Vec<String>, String> {
         let strip = sheet::strip(dark).ok_or("cannot render the tray icons")?;
         save(&strip, dir, &format!("tray-{name}"), &mut written)?;
 
-        let st = app::demo_state(dark);
+        let mut st = app::demo_state(dark);
         let flyout =
             flyout::render(&st, DPI, Some((Flow::Render, 1))).ok_or("cannot render the flyout")?;
         save(
@@ -34,6 +34,29 @@ pub fn write_all(dir: &Path) -> Result<Vec<String>, String> {
             &format!("flyout-{name}"),
             &mut written,
         )?;
+
+        let token = st.reconnect.begin(
+            crate::reconnect::Target {
+                flow: Flow::Render,
+                id: "demo-out-over".into(),
+                label: "Nimbus".into(),
+            },
+            std::time::Instant::now(),
+        );
+        for state in ["connecting", "failed"] {
+            if state == "failed" {
+                st.reconnect
+                    .complete(token, Err("Device is unavailable".into()));
+            }
+            let page = flyout::render(&st, DPI, None).ok_or("cannot render Bluetooth status")?;
+            save(
+                &frame(&page, dark),
+                dir,
+                &format!("bluetooth-{state}-{name}"),
+                &mut written,
+            )?;
+        }
+        st.reconnect.cancel();
 
         let pages = [
             ("outputs", Tab::Outputs, None),

@@ -11,6 +11,7 @@ mod icons;
 mod log;
 mod model;
 mod pixfont;
+mod reconnect;
 mod settings;
 mod sheet;
 mod shot;

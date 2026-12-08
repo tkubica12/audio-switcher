@@ -232,6 +232,7 @@ mod tests {
             flow,
             state,
             form_factor: 0,
+            can_reconnect: false,
         }
     }
 

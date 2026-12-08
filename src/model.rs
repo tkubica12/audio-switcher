@@ -28,6 +28,7 @@ pub struct Slot {
     /// The two characters the tray icon shows for this device.
     pub code: String,
     pub volume: Option<Volume>,
+    pub can_reconnect: bool,
 }
 
 impl Slot {
@@ -39,10 +40,15 @@ impl Slot {
         self.id.as_deref().filter(|_| self.is_connected())
     }
 
+    pub fn selectable(&self) -> bool {
+        self.is_connected() || self.can_reconnect
+    }
+
     pub fn status(&self) -> &'static str {
         match self.presence {
             Presence::Connected => "",
             Presence::NotConnected(DevState::Disabled) => "Disabled",
+            Presence::NotConnected(_) if self.can_reconnect => "Connect Bluetooth",
             Presence::NotConnected(_) => "Not connected",
             Presence::Missing => "Not found",
         }
@@ -136,6 +142,7 @@ fn make_slot(
         color,
         code,
         volume,
+        can_reconnect: endpoint.is_some_and(|e| e.can_reconnect && e.state == DevState::Unplugged),
     }
 }
 
@@ -217,6 +224,24 @@ mod tests {
     use super::*;
     use crate::audio::{Endpoint, Volume};
 
+    #[test]
+    fn only_supported_unplugged_devices_offer_reconnect() {
+        for (state, supported, selectable) in [
+            (DevState::Unplugged, true, true),
+            (DevState::Unplugged, false, false),
+            (DevState::Disabled, true, false),
+            (DevState::NotPresent, true, false),
+            (DevState::Active, false, true),
+        ] {
+            let mut device = ep("bt", "Headphones (Paired)", Flow::Render, state);
+            device.can_reconnect = supported;
+            let s = snap(vec![device]);
+            let slots = resolve(Flow::Render, &[cfg("bt", "")], &s);
+            assert_eq!(slots[0].selectable(), selectable, "{state:?}");
+            assert_eq!(slots[0].connected_id().is_some(), state == DevState::Active);
+        }
+    }
+
     fn ep(id: &str, name: &str, flow: Flow, state: DevState) -> Endpoint {
         Endpoint {
             id: id.into(),
@@ -224,6 +249,7 @@ mod tests {
             flow,
             state,
             form_factor: 0,
+            can_reconnect: false,
         }
     }
 

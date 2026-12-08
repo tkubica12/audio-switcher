@@ -52,12 +52,13 @@ list of *your* devices, and you are done. Volume and mute sit in the same place.
   10-band equalizer with presets, remembered per device and applied by the free
   [Equalizer APO](#equalizer) whenever audio plays through that device. Optional; nothing changes
   until you turn it on.
-- **Devices that are not connected stay in the list.** A Bluetooth headset that is switched off is
-  shown greyed out and becomes selectable the moment it connects. Nothing silently falls back to a
-  device you did not choose.
+- **Reconnect Bluetooth from the list.** A disconnected paired headset or speaker stays grey, but
+  offers **Connect Bluetooth** when its driver supports it. Click to reconnect, watch the countdown,
+  and the app switches only when that exact endpoint connects. Failed attempts can be retried;
+  nothing silently falls back to a different device.
 - **Always correct.** When Windows switches on its own (a headset connects), when another app changes
   the default, or when you use the keyboard volume keys, the icons follow at once. The app listens
-  to Core Audio notifications; it does not poll.
+  to Core Audio notifications; it does not poll while idle.
 - **Small and quiet.** One executable of under 1 MB: no installer, no runtime, no admin rights (only
   the optional Equalizer APO needs them to install). Light and dark themes, per-monitor DPI.
 - **Versioned.** The version is shown in the flyout, in the tray menu, in Settings and in the file
@@ -147,7 +148,8 @@ second one is removed the first time 0.2.0 starts.
   device straight away. If the current device is not in your list, it is shown at the top, so the
   flyout never hides what is in use.
 - The current device of each section has a slider and a mute button (the speaker icon next to the
-  slider). Devices that are not connected are greyed out and cannot be selected.
+  slider). Disconnected Bluetooth devices with **Connect Bluetooth** can be clicked to reconnect;
+  other unavailable devices remain disabled.
 - When [Equalizer APO](#equalizer) is installed, the current output also has an equalizer button
   (top right, blue while its equalizer is on). It opens the Equalizer tab of Settings for that
   device.
@@ -160,6 +162,35 @@ second one is removed the first time 0.2.0 starts.
 - The flyout closes when it loses focus (you click somewhere else) or when you press <kbd>Esc</kbd>;
   it never closes just because you chose a device. Starting audio-switcher a second time shows the
   flyout of the running copy instead of starting another one.
+
+### Bluetooth reconnect
+
+Pair the speaker or headphones in Windows first and select them in Settings. When the row says
+**Connect Bluetooth**, click it (or pick it in the tray menu). The icon stays grey and a
+**Connecting...** countdown appears. Once Windows confirms the selected endpoint is active, the
+row gains its colour and the app makes it the default for the roles chosen in Settings.
+The flyout stays open for volume adjustment.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/bluetooth-connecting-dark.png">
+    <img alt="A Bluetooth headset reconnecting with a countdown while the current output remains selected" src="docs/bluetooth-connecting-light.png" width="300">
+  </picture>
+</p>
+
+The attempt times out after 25 seconds. **Failed - retry** lets you try again; wake the speaker,
+check that Bluetooth is on, and disconnect it from another host if necessary. Selecting another
+connected device in audio-switcher cancels the pending automatic switch. Closing the flyout does
+not cancel it. Cancellation stops the app's selection intent, not a request already sent to the
+Windows driver; Windows may independently auto-select newly connected devices.
+
+This uses Microsoft's documented
+[`KSPROPERTY_ONESHOT_RECONNECT`](https://learn.microsoft.com/windows-hardware/drivers/audio/ksproperty-oneshot-reconnect)
+on the endpoint's audio adapter. Driver acceptance is **not** reported as a successful connection:
+Core Audio endpoint notifications confirm it, with a short-lived fallback check during the attempt.
+There is no idle polling. The app neither pairs new devices nor resets the Bluetooth radio, and
+never changes volume as part of reconnecting. A powered-off/deeply sleeping device cannot always
+be woken remotely. USB, disabled, removed and unsupported endpoints are not offered this action.
 
 ### Settings
 

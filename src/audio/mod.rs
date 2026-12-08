@@ -4,6 +4,7 @@
 //! the Windows Core Audio APIs ([`wasapi`]); [`fake`] is an in-memory stand-in used
 //! by `--demo` for screenshots and UI tests.
 
+pub mod bluetooth;
 pub mod fake;
 pub mod policy;
 pub mod wasapi;
@@ -113,6 +114,8 @@ pub struct Endpoint {
     pub flow: Flow,
     pub state: DevState,
     pub form_factor: u32,
+    /// The audio adapter supports the Bluetooth one-shot reconnect request.
+    pub can_reconnect: bool,
 }
 
 impl Endpoint {
@@ -187,6 +190,8 @@ pub trait Backend {
     /// Sets the master volume (0.0..=1.0) and returns the value read back.
     fn set_volume(&self, id: &str, level: f32) -> Option<Volume>;
     fn set_mute(&self, id: &str, muted: bool) -> Option<Volume>;
+    /// Starts a connection attempt; success is not evidence that the endpoint is active.
+    fn reconnect(&self, id: &str) -> Result<bluetooth::Completion, String>;
 }
 
 #[cfg(test)]

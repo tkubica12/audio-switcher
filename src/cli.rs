@@ -179,12 +179,17 @@ fn list() -> i32 {
                 })
                 .unwrap_or_default();
             println!(
-                "  {marks} {:<14} ff={} {}  {}  [{}]",
+                "  {marks} {:<14} ff={} {}  {}  [{}]{}",
                 e.state.label(),
                 e.form_factor,
                 e.name,
                 volume,
-                e.id
+                e.id,
+                if e.can_reconnect {
+                    " [Bluetooth reconnect]"
+                } else {
+                    ""
+                }
             );
         }
     }

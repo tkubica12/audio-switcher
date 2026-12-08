@@ -4,6 +4,23 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-08
+
+### Added
+- **Reconnect Bluetooth audio with one click.** A disconnected paired speaker or headset with
+  driver support offers *Connect Bluetooth* in the flyout and tray menu. The request runs off the
+  UI thread; a countdown shows progress for up to 25 seconds. The app switches the selected roles
+  only after Windows reports that exact audio endpoint as active.
+- Failed requests show *Failed - retry* and a diagnostic notice. Clicking another available device
+  cancels the pending automatic switch; late driver results do not take over your selection.
+- `--list` marks endpoints whose audio drivers support Bluetooth reconnect. No new pairing,
+  radio reset, administrator rights or background reconnect loop is used.
+
+### Notes
+- A sleeping device must still accept Bluetooth connections. A powered-off device, disabled radio
+  or unsupported audio driver may require Windows Bluetooth settings or waking the device manually.
+- Mouse wheel, mute and volume keys on a disconnected Bluetooth row do not change another device.
+
 ## [0.3.0] - 2026-12-02
 
 ### Added

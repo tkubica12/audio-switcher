@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::mem::size_of;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant, SystemTime};
 
 use windows::core::{w, PCWSTR};
@@ -25,6 +26,7 @@ use crate::config::{self, Config, DeviceCfg};
 use crate::eq;
 use crate::flyout::{self, Anchor};
 use crate::model::{self, FlowView};
+use crate::reconnect::{Outcome, Reconnect, Target};
 use crate::settings::{self, Tab};
 use crate::sys;
 use crate::theme::Theme;
@@ -42,6 +44,7 @@ const TIMER_PROMOTE: usize = 4;
 const TIMER_NOTICE: usize = 5;
 const TIMER_EQ: usize = 6;
 const TIMER_SAVE: usize = 7;
+const TIMER_RECONNECT: usize = 8;
 
 const NIN_SELECT: u32 = 0x400;
 const NIN_KEYSELECT: u32 = 0x401;
@@ -92,6 +95,7 @@ pub struct State {
     pub warning: Option<String>,
     pub notice: Option<(String, Instant)>,
     pub eq: eq::Probe,
+    pub reconnect: Reconnect,
 }
 
 impl State {
@@ -186,6 +190,8 @@ pub struct App {
     last_eq: RefCell<Option<String>>,
     /// The configuration changed without being saved yet (a slider is being dragged).
     pending_save: Cell<bool>,
+    /// Keep at most one driver call alive, even if its UI deadline has expired.
+    reconnect_worker: RefCell<Option<(u64, crate::audio::bluetooth::Completion)>>,
 }
 
 thread_local! {
@@ -241,6 +247,7 @@ impl App {
             flags = self.deferred.replace(0);
         }
         self.refreshing.set(false);
+        self.check_reconnect();
     }
 
     /// Recomputes the views from the configuration and snapshot and updates every surface.
@@ -344,6 +351,7 @@ impl App {
 
     /// Makes `id` the default device of its flow for the configured roles.
     pub fn switch_to(&self, flow: Flow, id: &str) {
+        self.cancel_reconnect();
         let roles = self.read(|s| s.config.roles());
         crate::trace!("switch {} to {id} ({} roles)", flow.title(), roles.len());
         let result = self.backend.set_default(id, &roles);
@@ -357,6 +365,115 @@ impl App {
             if !flyout::is_visible() {
                 flyout::show(Anchor::Auto);
             }
+        }
+    }
+
+    /// Selects only a live endpoint, or requests a connection for this exact paired endpoint.
+    pub fn select_device(&self, flow: Flow, id: &str) {
+        let slot = self.read(|s| {
+            s.view(flow)
+                .rows()
+                .find(|slot| slot.id.as_deref() == Some(id))
+                .cloned()
+        });
+        let Some(slot) = slot else {
+            self.notice("This device is no longer in the list.");
+            return;
+        };
+        if slot.is_connected() {
+            self.switch_to(flow, id);
+            return;
+        }
+        if !slot.can_reconnect {
+            self.notice(
+                "This device cannot be connected from here. Check Windows Bluetooth settings.",
+            );
+            return;
+        }
+        if self.read(|s| s.reconnect.connecting(id)) {
+            return;
+        }
+        self.drain_reconnect();
+        if self.reconnect_worker.borrow().is_some() {
+            self.notice("The previous Bluetooth driver request is still running. Please wait.");
+            return;
+        }
+        let target = Target {
+            flow,
+            id: id.into(),
+            label: slot.label,
+        };
+        let token = self.st.borrow_mut().reconnect.begin(target, Instant::now());
+        crate::trace!("request Bluetooth reconnect {id}");
+        match self.backend.reconnect(id) {
+            Ok(completion) => {
+                *self.reconnect_worker.borrow_mut() = Some((token, completion));
+                self.set_timer(TIMER_RECONNECT, 500);
+            }
+            Err(error) => {
+                let outcome = self.st.borrow_mut().reconnect.complete(token, Err(error));
+                self.finish_reconnect(outcome);
+            }
+        }
+        flyout::on_change();
+    }
+
+    fn cancel_reconnect(&self) {
+        if self.read(|s| s.reconnect.is_pending()) {
+            crate::trace!("cancel pending Bluetooth selection");
+        }
+        self.st.borrow_mut().reconnect.cancel();
+        self.kill_timer(TIMER_RECONNECT);
+        flyout::on_change();
+    }
+
+    fn drain_reconnect(&self) {
+        let completion = {
+            let mut worker = self.reconnect_worker.borrow_mut();
+            let Some((token, receiver)) = worker.as_ref() else {
+                return;
+            };
+            let result = match receiver.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    Err("The Bluetooth connection worker stopped.".into())
+                }
+            };
+            let token = *token;
+            *worker = None;
+            (token, result)
+        };
+        let outcome = self
+            .st
+            .borrow_mut()
+            .reconnect
+            .complete(completion.0, completion.1);
+        self.finish_reconnect(outcome);
+    }
+
+    fn check_reconnect(&self) {
+        let outcome = {
+            let mut st = self.st.borrow_mut();
+            let st = &mut *st;
+            st.reconnect.observe(&st.snapshot, Instant::now())
+        };
+        self.finish_reconnect(outcome);
+    }
+
+    fn finish_reconnect(&self, outcome: Option<Outcome>) {
+        match outcome {
+            Some(Outcome::Connected(target)) => {
+                self.kill_timer(TIMER_RECONNECT);
+                crate::trace!("Bluetooth endpoint active: {}", target.id);
+                self.switch_to(target.flow, &target.id);
+            }
+            Some(Outcome::Failed(target, error)) => {
+                self.kill_timer(TIMER_RECONNECT);
+                crate::trace!("Bluetooth reconnect {}: {error}", target.id);
+                self.notice(format!("{}: {error}", target.label));
+            }
+            None => {}
         }
     }
 
@@ -408,6 +525,7 @@ impl App {
 
     /// Applies `f` to the configuration, saves it and refreshes everything that depends on it.
     pub fn update_config(&self, f: impl FnOnce(&mut Config)) {
+        self.cancel_reconnect();
         let error = {
             let mut st = self.st.borrow_mut();
             f(&mut st.config);
@@ -457,6 +575,7 @@ impl App {
             return;
         }
         let loaded = config::load(&path);
+        self.cancel_reconnect();
         {
             let mut st = self.st.borrow_mut();
             st.config_mtime = now;
@@ -725,9 +844,12 @@ impl App {
                         .and_then(|r| r.device.clone())
                 };
                 if let Some(id) = pick(&model.outputs) {
-                    self.switch_to(Flow::Render, &id);
+                    self.select_device(Flow::Render, &id);
                 } else if let Some(id) = pick(&model.inputs) {
-                    self.switch_to(Flow::Capture, &id);
+                    self.select_device(Flow::Capture, &id);
+                }
+                if self.read(|s| s.reconnect.is_pending() || s.notice.is_some()) {
+                    flyout::show(Anchor::Auto);
                 }
             }
         }
@@ -767,11 +889,22 @@ impl App {
             }
             TIMER_EQ => self.write_eq(),
             TIMER_SAVE => self.flush_config(),
+            TIMER_RECONNECT => {
+                self.drain_reconnect();
+                if self.read(|s| s.reconnect.is_pending()) {
+                    // Bounded fallback in case a driver misses its endpoint notification.
+                    self.refresh(DIRTY_ALL);
+                    flyout::on_change();
+                } else {
+                    self.kill_timer(TIMER_RECONNECT);
+                }
+            }
             _ => {}
         }
     }
 
     fn shutdown(&self) {
+        self.cancel_reconnect();
         self.flush_config();
         self.write_eq();
         self.kill_timer(TIMER_TRAY);
@@ -864,13 +997,13 @@ impl MenuModel {
         MenuModel {
             dark: st.theme.dark,
             autostart,
-            outputs: menu_rows(&st.views[0], CMD_OUTPUT),
-            inputs: menu_rows(&st.views[1], CMD_INPUT),
+            outputs: menu_rows(&st.views[0], CMD_OUTPUT, &st.reconnect),
+            inputs: menu_rows(&st.views[1], CMD_INPUT, &st.reconnect),
         }
     }
 }
 
-fn menu_rows(view: &FlowView, base: u32) -> Vec<MenuRow> {
+fn menu_rows(view: &FlowView, base: u32, reconnect: &Reconnect) -> Vec<MenuRow> {
     view.rows()
         .enumerate()
         .map(|(i, slot)| {
@@ -888,14 +1021,23 @@ fn menu_rows(view: &FlowView, base: u32) -> Vec<MenuRow> {
                     }
                 }
             } else {
-                text.push_str(&format!(" ({})", slot.status().to_lowercase()));
+                let status = slot
+                    .id
+                    .as_deref()
+                    .and_then(|id| reconnect.status(id, Instant::now()))
+                    .unwrap_or_else(|| slot.status().into());
+                text.push_str(&format!(" ({})", status.to_lowercase()));
             }
+            let connecting = slot
+                .id
+                .as_deref()
+                .is_some_and(|id| reconnect.connecting(id));
             MenuRow {
                 cmd: base + i as u32,
                 text,
-                enabled: connected,
+                enabled: slot.selectable() && !connecting,
                 checked: view.is_current(slot),
-                device: slot.connected_id().map(str::to_string),
+                device: slot.id.clone().filter(|_| slot.selectable() && !connecting),
             }
         })
         .collect()
@@ -1094,6 +1236,7 @@ pub fn demo_state(dark: bool) -> State {
         warning: None,
         notice: None,
         eq,
+        reconnect: Reconnect::default(),
     }
 }
 
@@ -1249,6 +1392,7 @@ fn run_inner(opts: &Options) -> i32 {
             warning,
             notice: None,
             eq,
+            reconnect: Reconnect::default(),
         }),
         tray: RefCell::new(TrayIcon {
             added: false,
@@ -1261,6 +1405,7 @@ fn run_inner(opts: &Options) -> i32 {
         deferred: Cell::new(0),
         last_eq: RefCell::new(None),
         pending_save: Cell::new(false),
+        reconnect_worker: RefCell::new(None),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
@@ -1285,4 +1430,33 @@ fn run_inner(opts: &Options) -> i32 {
     flyout::destroy();
     settings::destroy();
     0
+}
+
+#[cfg(test)]
+mod reconnect_tests {
+    use super::*;
+
+    #[test]
+    fn menu_offers_connect_and_retry_but_not_duplicate_requests() {
+        let mut st = demo_state(false);
+        let find = |rows: Vec<MenuRow>| rows.into_iter().find(|r| r.cmd == CMD_OUTPUT + 3).unwrap();
+        let row = find(menu_rows(&st.views[0], CMD_OUTPUT, &st.reconnect));
+        assert!(row.enabled);
+        assert_eq!(row.device.as_deref(), Some("demo-out-over"));
+        assert!(row.text.contains("connect bluetooth"));
+        let token = st.reconnect.begin(
+            Target {
+                flow: Flow::Render,
+                id: "demo-out-over".into(),
+                label: "Headphones".into(),
+            },
+            Instant::now(),
+        );
+        let row = find(menu_rows(&st.views[0], CMD_OUTPUT, &st.reconnect));
+        assert!(!row.enabled && row.device.is_none());
+        assert!(row.text.contains("connecting"));
+        st.reconnect.complete(token, Err("Driver error".into()));
+        let row = find(menu_rows(&st.views[0], CMD_OUTPUT, &st.reconnect));
+        assert!(row.enabled && row.text.contains("failed - retry"));
+    }
 }

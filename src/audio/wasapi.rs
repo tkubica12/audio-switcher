@@ -2,7 +2,7 @@
 //!
 //! Notification callbacks run on foreign threads. They never touch application state;
 //! they only raise atomic dirty flags and post one message to the UI thread, which
-//! debounces and then calls [`Backend::refresh`]. There is no polling anywhere.
+//! debounces and then calls [`Backend::refresh`]. No polling is needed while idle.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -141,6 +141,7 @@ struct State {
     /// Friendly name and form factor per endpoint id. Only active endpoints are re-read
     /// on a topology change; the others are served from here.
     props: HashMap<String, (String, u32)>,
+    reconnect: HashMap<String, bool>,
     watchers: HashMap<String, IAudioEndpointVolume>,
 }
 
@@ -221,6 +222,18 @@ impl Wasapi {
                 };
                 let bits = unsafe { device.GetState() }.map(|s| s.0).unwrap_or(4);
                 let state = DevState::from_bits(bits);
+                let can_reconnect = if state == DevState::NotPresent {
+                    false
+                } else {
+                    let supported = st.reconnect.get(&id).copied().unwrap_or_else(|| {
+                        super::bluetooth::can_reconnect(&self.enumerator, &device)
+                    });
+                    // A radio/adapter can be unavailable temporarily; do not cache that failure.
+                    if supported {
+                        st.reconnect.insert(id.clone(), true);
+                    }
+                    supported
+                };
                 let cached = st.props.get(&id).cloned();
                 let (name, form_factor) = match cached {
                     Some(props) if !state.is_active() => props,
@@ -243,6 +256,7 @@ impl Wasapi {
                     flow,
                     state,
                     form_factor,
+                    can_reconnect,
                 });
             }
         }
@@ -376,6 +390,18 @@ impl Backend for Wasapi {
         let volume = read_volume(&watcher)?;
         st.snapshot.volumes.insert(id.to_string(), volume);
         Some(volume)
+    }
+
+    fn reconnect(&self, id: &str) -> Result<super::bluetooth::Completion, String> {
+        let st = self.state.borrow();
+        let supported = st
+            .snapshot
+            .endpoint(id)
+            .is_some_and(|e| e.can_reconnect && e.state == DevState::Unplugged);
+        if !supported {
+            return Err("This device is not available for Bluetooth reconnect.".into());
+        }
+        super::bluetooth::start(id.to_string())
     }
 }
 

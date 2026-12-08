@@ -72,7 +72,7 @@ pub enum Anchor {
     Auto,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hit {
     None,
     Row(Flow, usize),
@@ -171,6 +171,10 @@ struct RowBox {
     rect: Rect,
     expanded: bool,
     connected: bool,
+    selectable: bool,
+    status: String,
+    connecting: bool,
+    failed: bool,
     mute: Rect,
     slider: Rect,
     pct: Rect,
@@ -230,6 +234,21 @@ fn layout(st: &State) -> Layout {
                 rect,
                 expanded,
                 connected: slot.is_connected(),
+                selectable: slot.selectable()
+                    && !slot
+                        .id
+                        .as_deref()
+                        .is_some_and(|id| st.reconnect.connecting(id)),
+                status: slot
+                    .id
+                    .as_deref()
+                    .and_then(|id| st.reconnect.status(id, Instant::now()))
+                    .unwrap_or_else(|| slot.status().into()),
+                connecting: slot
+                    .id
+                    .as_deref()
+                    .is_some_and(|id| st.reconnect.connecting(id)),
+                failed: slot.id.as_deref().is_some_and(|id| st.reconnect.failed(id)),
                 mute,
                 slider,
                 pct,
@@ -289,7 +308,7 @@ fn hit_test(lay: &Layout, x: f32, y: f32) -> Hit {
             }
         }
         if rb.rect.contains(x, y) {
-            return if rb.connected {
+            return if rb.selectable {
                 Hit::Row(rb.flow, rb.index)
             } else {
                 Hit::None
@@ -493,7 +512,7 @@ fn draw_compact(c: &Canvas, t: &Theme, rb: &RowBox, slot: &Slot, ui: &UiState) {
         t,
         r,
         6.0,
-        touch(ui, Hit::Row(rb.flow, rb.index), !connected),
+        touch(ui, Hit::Row(rb.flow, rb.index), !rb.selectable),
     );
     ui::chip(
         c,
@@ -503,7 +522,7 @@ fn draw_compact(c: &Canvas, t: &Theme, rb: &RowBox, slot: &Slot, ui: &UiState) {
         slot.icon.glyph,
         !connected,
     );
-    let right_w = if connected { 56.0 } else { 96.0 };
+    let right_w = if connected { 56.0 } else { 126.0 };
     let label = Rect::new(r.x + 56.0, r.y, r.w - 56.0 - right_w - 12.0, r.h);
     c.text(
         &slot.label,
@@ -526,7 +545,18 @@ fn draw_compact(c: &Canvas, t: &Theme, rb: &RowBox, slot: &Slot, ui: &UiState) {
             None => {}
         }
     } else {
-        c.text(slot.status(), right, FONT_SMALL, Align::Right, t.text_dim);
+        let color = if rb.connecting {
+            t.accent
+        } else if rb.failed {
+            if t.dark {
+                hex(0xFF99A4)
+            } else {
+                hex(0xD13438)
+            }
+        } else {
+            t.text_dim
+        };
+        c.text(&rb.status, right, FONT_SMALL, Align::Right, color);
     }
 }
 
@@ -1075,22 +1105,18 @@ fn row_id(hit: Hit) -> Option<(Flow, String)> {
 fn activate(hit: Hit) {
     let Some(app) = try_app() else { return };
     match hit {
-        Hit::Row(..) => {
-            let Some((flow, id)) = row_id(hit) else {
-                return;
-            };
-            let (is_current, calls_differ) = app.read(|s| {
-                (
-                    s.current_device(flow).as_deref() == Some(id.as_str()),
-                    s.view(flow).comms_note.is_some(),
-                )
+        Hit::Row(flow, index) => {
+            let id = app.read(|s| {
+                s.view(flow)
+                    .rows()
+                    .nth(index)
+                    .and_then(|slot| slot.id.clone())
             });
-            if is_current && !calls_differ {
-                return;
-            }
             // The flyout stays open so the volume can be adjusted right away; it closes when
             // it loses focus.
-            app.switch_to(flow, &id);
+            if let Some(id) = id {
+                app.select_device(flow, &id);
+            }
         }
         Hit::Mute(..) => {
             if let Some((_, id)) = row_id(hit) {
@@ -1124,10 +1150,17 @@ fn activate(hit: Hit) {
 /// The device of the first of these that is a row, else the current device of `fallback`.
 fn target_device(order: [Hit; 2], fallback: Flow) -> Option<String> {
     let app = try_app()?;
-    order
-        .into_iter()
-        .find_map(|hit| row_id(hit).map(|(_, id)| id))
-        .or_else(|| app.read(|s| s.current_device(fallback)))
+    app.read(|s| volume_target(s, order, fallback))
+}
+
+fn volume_target(st: &State, order: [Hit; 2], fallback: Flow) -> Option<String> {
+    for hit in order {
+        if let Hit::Row(flow, index) | Hit::Slider(flow, index) | Hit::Mute(flow, index) = hit {
+            // A focusable disconnected row must not adjust a different, currently playing device.
+            return st.row_device(flow, index);
+        }
+    }
+    st.current_device(fallback)
 }
 
 fn nudge_volume(id: &str, steps: f32) {
@@ -1166,7 +1199,12 @@ fn navigable() -> Vec<Hit> {
         let mut list = Vec::new();
         for flow in Flow::ALL {
             for (i, slot) in s.view(flow).rows().enumerate() {
-                if slot.is_connected() {
+                if slot.selectable()
+                    && !slot
+                        .id
+                        .as_deref()
+                        .is_some_and(|id| s.reconnect.connecting(id))
+                {
                     list.push(Hit::Row(flow, i));
                 }
             }
@@ -1306,4 +1344,54 @@ unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         _ => {}
     }
     DefWindowProcW(hwnd, msg, wp, lp)
+}
+
+#[cfg(test)]
+mod reconnect_tests {
+    use super::*;
+    use crate::reconnect::Target;
+
+    #[test]
+    fn disconnected_bluetooth_hit_testing_tracks_attempt_and_failure() {
+        let mut st = crate::app::demo_state(false);
+        let pick = |st: &State| {
+            let lay = layout(st);
+            let row = lay
+                .rows
+                .iter()
+                .find(|r| r.flow == Flow::Render && r.index == 3)
+                .unwrap();
+            assert!(!row.expanded);
+            hit_test(&lay, row.rect.x + 10.0, row.rect.y + 10.0)
+        };
+        assert_eq!(pick(&st), Hit::Row(Flow::Render, 3));
+        let token = st.reconnect.begin(
+            Target {
+                flow: Flow::Render,
+                id: "demo-out-over".into(),
+                label: "Headphones".into(),
+            },
+            Instant::now(),
+        );
+        assert_eq!(pick(&st), Hit::None);
+        st.reconnect.complete(token, Err("No connection".into()));
+        assert_eq!(pick(&st), Hit::Row(Flow::Render, 3));
+    }
+
+    #[test]
+    fn volume_keys_on_offline_row_do_not_touch_current_output() {
+        let st = crate::app::demo_state(false);
+        assert_eq!(
+            volume_target(&st, [Hit::Row(Flow::Render, 3), Hit::None], Flow::Render),
+            None
+        );
+        assert_eq!(
+            volume_target(&st, [Hit::None, Hit::Row(Flow::Render, 3)], Flow::Render),
+            None
+        );
+        assert_eq!(
+            volume_target(&st, [Hit::None, Hit::None], Flow::Render).as_deref(),
+            Some("demo-out-buds")
+        );
+    }
 }
