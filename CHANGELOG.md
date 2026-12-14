@@ -4,6 +4,13 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version numbers follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- If a paired Bluetooth output stays disconnected after the driver accepts a reconnect request,
+  audio-switcher now tries to reach that device directly and retries audio when the link comes
+  up. The original 25-second timeout still applies.
+
 ## [0.5.1] - 2026-12-08
 
 ### Added

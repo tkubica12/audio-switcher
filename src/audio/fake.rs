@@ -210,6 +210,10 @@ impl Backend for Fake {
         Ok(rx)
     }
 
+    fn discover_link(&self, _probe: crate::reconnect::LinkProbe) -> Result<(), String> {
+        Err("Bluetooth discovery is not available in demo mode.".into())
+    }
+
     fn disconnect(&self, id: &str) -> Result<super::bluetooth::Completion, String> {
         let mut snapshot = self.snapshot.borrow_mut();
         let Some(adapter) = snapshot

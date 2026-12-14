@@ -404,6 +404,11 @@ impl Backend for Wasapi {
         super::bluetooth::start(id.to_string(), super::bluetooth::Action::Reconnect)
     }
 
+    fn discover_link(&self, probe: crate::reconnect::LinkProbe) -> Result<(), String> {
+        let shared = self.shared.clone();
+        super::bluetooth::discover_link(probe, move || shared.raise(DIRTY_TOPOLOGY))
+    }
+
     fn disconnect(&self, id: &str) -> Result<super::bluetooth::Completion, String> {
         let st = self.state.borrow();
         let supported = st

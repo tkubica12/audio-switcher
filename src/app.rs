@@ -408,6 +408,11 @@ impl App {
             label: slot.label,
         };
         let token = self.st.borrow_mut().reconnect.begin(target, Instant::now());
+        self.request_reconnect(token, id);
+        flyout::on_change();
+    }
+
+    fn request_reconnect(&self, token: u64, id: &str) {
         crate::trace!("request Bluetooth reconnect {id}");
         match self.backend.reconnect(id) {
             Ok(completion) => {
@@ -416,10 +421,9 @@ impl App {
             }
             Err(error) => {
                 let outcome = self.st.borrow_mut().reconnect.complete(token, Err(error));
-                self.finish_reconnect(outcome);
+                self.handle_reconnect(outcome);
             }
         }
-        flyout::on_change();
     }
 
     fn cancel_reconnect(&self) {
@@ -453,7 +457,7 @@ impl App {
             .borrow_mut()
             .reconnect
             .complete(completion.0, completion.1);
-        self.finish_reconnect(outcome);
+        self.handle_reconnect(outcome);
     }
 
     fn check_reconnect(&self) {
@@ -462,11 +466,25 @@ impl App {
             let st = &mut *st;
             st.reconnect.observe(&st.snapshot, Instant::now())
         };
-        self.finish_reconnect(outcome);
+        self.handle_reconnect(outcome);
     }
 
-    fn finish_reconnect(&self, outcome: Option<Outcome>) {
+    fn handle_reconnect(&self, outcome: Option<Outcome>) {
         match outcome {
+            Some(Outcome::Discover(probe)) => {
+                crate::trace!(
+                    "Bluetooth audio still disconnected, checking link: {}",
+                    probe.id
+                );
+                if let Err(error) = self.backend.discover_link(probe) {
+                    // The original audio request may still succeed without discovery.
+                    crate::trace!("Bluetooth link discovery unavailable: {error}");
+                }
+            }
+            Some(Outcome::Retry(token, id)) => {
+                crate::trace!("Bluetooth link up, retrying audio: {id}");
+                self.request_reconnect(token, &id);
+            }
             Some(Outcome::Connected(target)) => {
                 self.kill_timer(TIMER_RECONNECT);
                 crate::trace!("Bluetooth endpoint active: {}", target.id);

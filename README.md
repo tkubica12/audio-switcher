@@ -179,11 +179,18 @@ The flyout stays open for volume adjustment.
   </picture>
 </p>
 
-The attempt times out after 25 seconds. **Failed - retry** lets you try again; wake the speaker,
-check that Bluetooth is on, and disconnect it from another host if necessary. Selecting another
-connected device in audio-switcher cancels the pending automatic switch. Closing the flyout does
-not cancel it. Cancellation stops the app's selection intent, not a request already sent to the
-Windows driver; Windows may independently auto-select newly connected devices.
+If the driver accepts the request but the output is still disconnected after five seconds,
+audio-switcher looks up the paired Classic Bluetooth device by its Windows container ID. It can
+ask that device for its services [without using the cache](https://learn.microsoft.com/uwp/api/windows.devices.bluetooth.bluetoothdevice.getrfcommservicesasync)
+up to three times. This can briefly establish a Bluetooth link. The app retries the audio request
+while the link is up, but **only an active audio output counts as success**. The speaker's display
+can say *Connected* before Windows can play sound.
+
+The entire attempt still times out after 25 seconds. **Failed - retry** lets you try again; wake
+the speaker, check the selected input and disconnect it from another host if necessary. Selecting
+another connected device in audio-switcher cancels discovery and the pending automatic switch.
+Closing the flyout does not cancel it. A request already sent to the Windows driver cannot be
+recalled; Windows may independently auto-select newly connected devices.
 
 This uses Microsoft's documented
 [`KSPROPERTY_ONESHOT_RECONNECT`](https://learn.microsoft.com/windows-hardware/drivers/audio/ksproperty-oneshot-reconnect)

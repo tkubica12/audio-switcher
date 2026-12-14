@@ -1,10 +1,13 @@
 //! Bounded connection intent, independent of driver acknowledgements and UI row indexes.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use crate::audio::{DevState, Flow, Snapshot};
 
 pub const TIMEOUT: Duration = Duration::from_secs(25);
+const DISCOVERY_DELAY: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
 pub struct Target {
@@ -17,6 +20,27 @@ struct Pending {
     token: u64,
     target: Target,
     started: Instant,
+    acknowledged: bool,
+    link_ready: Option<Arc<AtomicBool>>,
+}
+
+/// Only the selection owns the flag. Dropping it stops discovery and invalidates late signals.
+pub struct LinkProbe {
+    pub id: String,
+    deadline: Instant,
+    ready: Weak<AtomicBool>,
+}
+
+impl LinkProbe {
+    pub fn pending(&self, now: Instant) -> bool {
+        now < self.deadline && self.ready.strong_count() != 0
+    }
+
+    pub fn signal(&self) -> bool {
+        self.ready
+            .upgrade()
+            .is_some_and(|ready| !ready.swap(true, Ordering::Relaxed))
+    }
 }
 
 #[derive(Default)]
@@ -27,6 +51,8 @@ pub struct Reconnect {
 }
 
 pub enum Outcome {
+    Discover(LinkProbe),
+    Retry(u64, String),
     Connected(Target),
     Failed(Target, String),
 }
@@ -39,6 +65,8 @@ impl Reconnect {
             token: self.next_token,
             target,
             started: now,
+            acknowledged: false,
+            link_ready: None,
         });
         self.next_token
     }
@@ -78,29 +106,48 @@ impl Reconnect {
     }
 
     pub fn complete(&mut self, token: u64, result: Result<(), String>) -> Option<Outcome> {
-        if self.pending.as_ref().is_some_and(|p| p.token == token) {
+        if let Some(p) = self.pending.as_mut().filter(|p| p.token == token) {
             if let Err(error) = result {
                 return self.fail(error);
             }
+            p.acknowledged = true;
         }
         // An accepted KS request does not mean the audio endpoint is connected.
         None
     }
 
     pub fn observe(&mut self, snapshot: &Snapshot, now: Instant) -> Option<Outcome> {
-        let p = self.pending.as_ref()?;
-        if now.saturating_duration_since(p.started) >= TIMEOUT {
+        let p = self.pending.as_mut()?;
+        let elapsed = now.saturating_duration_since(p.started);
+        if elapsed >= TIMEOUT {
             return self.fail("Timed out. Wake the device and check Bluetooth, then retry.".into());
         }
-        match snapshot
+        let endpoint = snapshot
             .endpoint(&p.target.id)
-            .filter(|e| e.flow == p.target.flow)
-        {
-            Some(e) if e.state == DevState::Active => {
-                Some(Outcome::Connected(self.pending.take().unwrap().target))
-            }
-            Some(e) if e.state == DevState::Disabled => {
-                self.fail("The device was disabled in Windows.".into())
+            .filter(|e| e.flow == p.target.flow)?;
+        match endpoint.state {
+            DevState::Active => Some(Outcome::Connected(self.pending.take().unwrap().target)),
+            DevState::Disabled => self.fail("The device was disabled in Windows.".into()),
+            DevState::Unplugged
+                if endpoint.flow == Flow::Render
+                    && endpoint.can_reconnect
+                    && p.acknowledged
+                    && elapsed >= DISCOVERY_DELAY =>
+            {
+                if let Some(ready) = &p.link_ready {
+                    if !ready.swap(false, Ordering::Relaxed) {
+                        return None;
+                    }
+                    p.acknowledged = false;
+                    Some(Outcome::Retry(p.token, p.target.id.clone()))
+                } else {
+                    let ready = p.link_ready.insert(Arc::new(AtomicBool::new(false)));
+                    Some(Outcome::Discover(LinkProbe {
+                        id: p.target.id.clone(),
+                        deadline: p.started + TIMEOUT,
+                        ready: Arc::downgrade(ready),
+                    }))
+                }
             }
             _ => None,
         }
@@ -146,6 +193,96 @@ mod tests {
             s.default_id(Flow::Render, Role::Console),
             Some("demo-out-buds")
         );
+    }
+
+    #[test]
+    fn a_link_allows_a_serial_retry_but_only_active_audio_finishes_selection() {
+        let mut r = Reconnect::default();
+        let now = Instant::now();
+        let later = now + DISCOVERY_DELAY;
+        let mut s = Fake::demo().refresh(DIRTY_ALL);
+        let token = r.begin(target(), now);
+        r.complete(token, Ok(()));
+        assert!(r.observe(&s, now).is_none());
+        let Some(Outcome::Discover(probe)) = r.observe(&s, later) else {
+            panic!("a stalled output should start discovery");
+        };
+        assert_eq!(probe.id, "demo-out-over");
+        assert!(r.observe(&s, later).is_none());
+        assert!(probe.signal());
+        assert!(!probe.signal());
+        assert!(matches!(
+            r.observe(&s, later),
+            Some(Outcome::Retry(t, id)) if t == token && id == "demo-out-over"
+        ));
+        assert!(r.is_pending());
+        assert!(probe.signal());
+        assert!(
+            r.observe(&s, later).is_none(),
+            "driver call still in flight"
+        );
+        r.complete(token, Ok(()));
+        s.endpoints
+            .iter_mut()
+            .find(|e| e.id == probe.id)
+            .unwrap()
+            .state = DevState::Active;
+        assert!(matches!(r.observe(&s, later), Some(Outcome::Connected(_))));
+        assert!(!probe.pending(later));
+    }
+
+    #[test]
+    fn cancellation_and_original_deadline_invalidate_discovery() {
+        let mut r = Reconnect::default();
+        let now = Instant::now();
+        let s = Fake::demo().refresh(DIRTY_ALL);
+        let start = |r: &mut Reconnect| {
+            let token = r.begin(target(), now);
+            r.complete(token, Ok(()));
+            let Some(Outcome::Discover(probe)) = r.observe(&s, now + DISCOVERY_DELAY) else {
+                panic!("expected discovery");
+            };
+            probe
+        };
+        let old = start(&mut r);
+        r.cancel();
+        let current = start(&mut r);
+        assert!(!old.signal());
+        assert!(r.observe(&s, now + DISCOVERY_DELAY).is_none());
+        assert!(current.signal());
+        assert!(!current.pending(now + TIMEOUT));
+        assert!(matches!(
+            r.observe(&s, now + TIMEOUT),
+            Some(Outcome::Failed(..))
+        ));
+        assert!(!current.signal());
+    }
+
+    #[test]
+    fn discovery_requires_an_acknowledged_supported_output() {
+        let mut r = Reconnect::default();
+        let now = Instant::now();
+        let later = now + DISCOVERY_DELAY;
+        let mut s = Fake::demo().refresh(DIRTY_ALL);
+        let token = r.begin(target(), now);
+        assert!(r.observe(&s, later).is_none());
+        r.complete(token, Ok(()));
+        s.endpoints
+            .iter_mut()
+            .find(|e| e.id == "demo-out-over")
+            .unwrap()
+            .can_reconnect = false;
+        assert!(r.observe(&s, later).is_none());
+        let token = r.begin(
+            Target {
+                flow: Flow::Capture,
+                id: "demo-in-over".into(),
+                ..target()
+            },
+            now,
+        );
+        r.complete(token, Ok(()));
+        assert!(r.observe(&s, later).is_none());
     }
 
     #[test]
